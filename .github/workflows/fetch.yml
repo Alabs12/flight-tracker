@@ -5,8 +5,7 @@ on:
     # Every hour at :17 (an odd minute: the full hour is crowded and runs get delayed or dropped).
     # Two lines, because a PRIVATE repo only has 2,000 free minutes: there the job below skips the
     # second line, which leaves 4 runs a day. On a public repo both lines run.
-    - cron: "17 4,10,16,22 * * *"
-    - cron: "17 0-3,5-9,11-15,17-21,23 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       mode:
