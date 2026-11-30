@@ -56,10 +56,12 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 
 ## More capacity and sources (Phase 7, 2026-11-30)
 
-31. **Honest client name.** Kiwi, Volotea, Tunisair, Ryanair and easyJet's probe send `flight-tracker/1.0 (personal use)`. One test request
-    each with that name failed for Wizz (no JSON) and Google (consent page), so these two keep the fixed Firefox name they had since
-    Phase 0 (and Google its consent cookie). Nothing rotates. **Ala decides** whether that fits "no faked identities"; to drop them:
-    Settings → Disabled sources.
+31. **Client names; what "no bot-protection workarounds" means (decided by Ala, 2026-11-30; clarifies PLAN §2).** Google and Wizz **stay on**.
+    - *Allowed:* a normal, fixed browser name, and Google's consent cookie. The cookie only accepts Google's cookie terms, as one would
+      in a browser.
+    - *Forbidden:* working around an actual block: 403 pages, captchas, rotating IP addresses, fake browser fingerprints.
+    - In use: Kiwi, Volotea, Tunisair, Ryanair and easyJet's probe send `flight-tracker/1.0 (personal use)`. One test request each with
+      that name failed for Wizz (no JSON) and Google (consent page), so these two send the Firefox name. Nothing rotates.
 32. **Hourly cron in two lines.** A private repo would burn its 2,000 minutes within days, so there only the 4 old hours run (§10).
     Public = every hour. The switch is the `if:` in `fetch.yml`; nothing to change by hand.
 33. **More runs, smaller runs:** caps per run are lower (Google 20, Ryanair 45, Wizz 35, Kiwi 25), so requests are spread over the day. How
