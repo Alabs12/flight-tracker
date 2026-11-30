@@ -9,7 +9,7 @@ export function Nav({ isOwner }: { isOwner: boolean }) {
   const path = usePathname();
   const is = (p: string) => path === p || path.startsWith(`${p}/`);
   const link = (href: string, label: string) => (
-    <Link href={href} aria-current={is(href) ? "page" : undefined} className={`flex min-h-10 items-center rounded-lg px-2.5 text-sm ${is(href) ? "font-semibold text-ink" : "text-muted hover:text-ink"}`}>
+    <Link href={href} aria-current={is(href) ? "page" : undefined} className={`flex min-h-10 items-center rounded-lg px-2 text-sm ${is(href) ? "font-semibold text-ink" : "text-muted hover:text-ink"}`}>
       {label}
     </Link>
   );
@@ -29,14 +29,14 @@ export function Nav({ isOwner }: { isOwner: boolean }) {
           {mode("/tunisia", "Tunisia")}
           {mode("/explore", "Explore")}
         </nav>
-        <nav aria-label="Pages" className="-ml-2.5 flex items-center sm:ml-auto">
+        <nav aria-label="Pages" className="-ml-2 flex items-center sm:ml-auto">
           {link("/watches", "Watches")}
           {isOwner && link("/settings", "Settings")}
           {link("/health", "Health")}
         </nav>
         <div className="ml-auto flex items-center gap-1 sm:ml-0">
-          <RefreshButton />
-          <form action={logout}>
+          <RefreshButton className="btn !min-h-9 text-sm" />
+          <form action={logout} className="hidden sm:block">
             <button className="min-h-10 rounded-lg px-2 text-sm text-muted hover:text-ink">Log out</button>
           </form>
         </div>

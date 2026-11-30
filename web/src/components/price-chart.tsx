@@ -24,12 +24,13 @@ export function PriceChart({ title, points, now, limit }: { title: string; point
   if (!points.length) return <p className="text-sm text-muted">No price history yet.</p>;
 
   const start = points[0].t;
-  const end = Math.max(now, start + 3_600_000);
+  const end = Math.max(now, start + 60_000);
   const prices = points.map((p) => p.price);
   const marks = limit !== undefined && limit < Math.max(...prices) * 1.5 ? [...prices, limit] : prices;
-  const spread = Math.max(Math.max(...marks) - Math.min(...marks), Math.max(...marks) * 0.1, 4);
-  const low = Math.max(0, Math.min(...marks) - spread * 0.15);
-  const high = Math.max(...marks) + spread * 0.15;
+  const middle = (Math.max(...marks) + Math.min(...marks)) / 2;
+  const reach = Math.max((Math.max(...marks) - Math.min(...marks)) * 0.65, middle * 0.12, 5); // flat prices stay calm
+  const low = Math.max(0, middle - reach);
+  const high = middle + reach;
   const x = (t: number) => PAD.left + ((t - start) / (end - start)) * Math.max(1, width - PAD.left - PAD.right);
   const y = (p: number) => PAD.top + (1 - (p - low) / (high - low)) * (H - PAD.top - PAD.bottom);
   const last = points[points.length - 1];

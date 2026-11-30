@@ -1,0 +1,52 @@
+name: cleanup
+
+# Monthly size check. It never deletes anything on its own (PLAN §10): when the database passes the
+# warning level it sends a Telegram message. Deleting needs a manual run with confirm = DELETE.
+on:
+  schedule:
+    - cron: "41 8 2 * *"
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Type DELETE to remove fares that departed long ago, with their price history"
+        default: ""
+      keep_days:
+        description: "Keep departures of the last N days"
+        default: "90"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fetch
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: fetcher
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      CONFIRM: ${{ inputs.confirm }}
+      KEEP_DAYS: ${{ inputs.keep_days || '90' }}
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: fetcher/pyproject.toml
+      - run: pip install -q .
+      - name: Report or delete
+        run: |
+          if [ "$CONFIRM" = "DELETE" ]; then
+            python -m flight_tracker cleanup --confirm --keep-days "$KEEP_DAYS"
+          else
+            python -m flight_tracker cleanup
+          fi

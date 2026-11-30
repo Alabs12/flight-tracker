@@ -19,7 +19,11 @@ Kind = Literal[
 ]  # fmt: skip
 
 # Lower number = fetched earlier in the run.
-P_DISCOVER, P_TUNISIA, P_TUNISIA_CHEAP, P_EXPLORE, P_CONNECTING, P_HUB, P_CANDIDATE = 0, 10, 20, 30, 40, 50, 60
+# Inside one class the most overdue task wins, so nothing starves when a run is too short for everything.
+P_DISCOVER, P_TUNISIA, P_TUNISIA_CHEAP, P_TUNISIA_CANDIDATE, P_CONNECTING, P_EXPLORE = 0, 10, 20, 25, 28, 30
+NEVER_FETCHED = {1: 1000.0, 2: 8.0, 3: 4.0}  # near dates at once, far dates slip in between refreshes
+CHEAP_ONLY_SLOWDOWN = 2.0
+EMPTY_SLOWDOWN = 2.0  # later dates whose last answer was empty (season not published yet)
 
 
 @dataclass
@@ -30,6 +34,7 @@ class Task:
     args: dict[str, Any]
     interval_h: float
     priority: int
+    tier: int = 1
     overdue: float = field(default=0.0, compare=False)
 
     @property
@@ -57,8 +62,9 @@ def tier_hours(tier: int, config: AppConfig) -> float:
     return {1: config.tier1_hours, 2: config.tier2_hours, 3: config.tier3_hours}[tier]
 
 
-def rolling_windows(today: date, config: AppConfig, size: int = 60) -> list[Window]:
-    """[0..60] [61..120] [121..180] [181..240] ...: never crosses a tier border."""
+def rolling_windows(today: date, config: AppConfig) -> list[Window]:
+    """With 31 days: [0..30] [31..60] [61..90] ...: never crosses a tier border."""
+    size = config.google_window_days - 1
     out: list[Window] = []
     start = 0
     while start <= config.horizon_days:
@@ -173,10 +179,11 @@ def due_tasks(inp: PlanInput, tasks: list[Task] | None = None) -> list[Task]:
     for task in tasks if tasks is not None else build_tasks(inp):
         row = inp.state.get(task.key)
         last = row["last_ok_at"] if row else None
-        if last is None:
-            task.overdue = 1000.0 - (row["fails"] * 50 if row else 0)  # never fetched; repeated failures sink
+        if row is None or last is None:
+            task.overdue = NEVER_FETCHED[task.tier] / (1 + (row["fails"] if row else 0))  # repeated failures sink
         else:
-            task.overdue = (inp.now - last).total_seconds() / 3600 / task.interval_h
+            slow = EMPTY_SLOWDOWN if task.tier > 1 and row.get("last_count") == 0 else 1.0
+            task.overdue = (inp.now - last).total_seconds() / 3600 / (task.interval_h * slow)
             if task.overdue < 1:
                 continue
         due.append(task)
@@ -211,24 +218,26 @@ def _google(inp: PlanInput, needs: Needs) -> list[Task]:
                     "dows": sorted(dows) if dows else None, "carrier": route.carrier if len(route.carrier) == 2 else "",
                 },
                 interval_h=hours,
-                priority=priority + w.tier,
+                priority=priority,
+                tier=w.tier,
             )
         )  # fmt: skip
 
     for o in sorted(needs.tunisia_origins):
-        base = P_TUNISIA_CHEAP if o in needs.cheap_only_origins else P_TUNISIA
+        cheap_only = o in needs.cheap_only_origins
+        base, factor = (P_TUNISIA_CHEAP, CHEAP_ONLY_SLOWDOWN) if cheap_only else (P_TUNISIA, 1.0)
         for d in sorted(needs.tunisia_dests):
             out, back = routes.get((o, d)), routes.get((d, o))
             if out is None:
                 continue
             if out.status == "candidate":  # route discovery: outbound only, slowly
-                for w in windows:
-                    add(out, w, None, P_CANDIDATE - 5, 24 * 14, None)
+                for w in windows[::2]:  # a season is longer than a month: every second window finds it
+                    add(out, w, None, P_TUNISIA_CANDIDATE, 24 * 14, None)
                 continue
             for w in windows:
-                add(out, w, None, base, tier_hours(w.tier, cfg), None)
+                add(out, w, None, base, tier_hours(w.tier, cfg) * factor, None)
                 if back is not None:
-                    add(back, w, None, base, tier_hours(w.tier, cfg), None)
+                    add(back, w, None, base, tier_hours(w.tier, cfg) * factor, None)
 
     for (o, d), out in sorted(routes.items()):
         if o not in needs.explore_origins or not needs.wants(d) or d in needs.explore_origins:
@@ -242,9 +251,9 @@ def _google(inp: PlanInput, needs: Needs) -> list[Task]:
             continue
         back = routes.get((d, o))
         candidate = out.status == "candidate"
-        priority = P_CANDIDATE if candidate else P_EXPLORE
+        priority = P_EXPLORE
         slow = cfg.expensive_route_slowdown if _is_expensive(inp, o, d, needs.max_price) else 1.0
-        for w in windows if not candidate else windows[:3]:
+        for w in windows if not candidate else [x for x in windows[::2] if x.tier < 3]:
             hours = 24 * 14 if candidate else tier_hours(w.tier, cfg) * slow
             for slot_hour in sorted(out_hours(o, needs, inp.origin_times), key=lambda h: -1 if h is None else h):
                 add(out, w, slot_hour, priority, hours, set(needs.out_slots))
@@ -289,7 +298,7 @@ def _ryanair(inp: PlanInput, needs: Needs) -> list[Task]:
                     Task(
                         f"ryanair:{a}-{b}:{w.start:%Y-%m}", "ryanair", "ryanair_month",
                         {"origin": a, "dest": b, "date_from": w.start, "date_to": w.end},
-                        tier_hours(w.tier, cfg) * slow, priority + w.tier,
+                        tier_hours(w.tier, cfg) * slow, priority, w.tier,
                     )
                 )  # fmt: skip
 
@@ -329,12 +338,13 @@ def _ryanair(inp: PlanInput, needs: Needs) -> list[Task]:
                             "ryanair_day",
                             {"origin": o, "day": day, "dep_from": dep_from},
                             tier_hours(tier, cfg),
-                            P_EXPLORE + tier,
+                            P_EXPLORE,
+                            tier,
                         )
                     )
                 if dow in needs.ret_dows and not needs.every_day:
                     tasks.append(
-                        Task(f"ryanair:ret:{o}:{day}", "ryanair", "ryanair_returns", {"home": o, "day": day}, tier_hours(tier, cfg), P_EXPLORE + tier)
+                        Task(f"ryanair:ret:{o}:{day}", "ryanair", "ryanair_returns", {"home": o, "day": day}, tier_hours(tier, cfg), P_EXPLORE, tier)
                     )
 
     if needs.hubs_wanted and needs.out_slots:
@@ -348,7 +358,7 @@ def _ryanair(inp: PlanInput, needs: Needs) -> list[Task]:
                         Task(
                             f"ryanair:hub:{hub}:{friday}:{label}", "ryanair", "ryanair_hub",
                             {"hub": hub, "out_from": friday, "out_to": friday + timedelta(days=1), "in_from": back, "in_to": back, "max_price": needs.max_price},
-                            cfg.tier2_hours * (1 if tier == 1 else 3), P_HUB + tier,
+                            cfg.tier2_hours * (1 if tier == 1 else 3), P_EXPLORE, tier,
                         )
                     )  # fmt: skip
     return tasks
@@ -376,7 +386,7 @@ def _wizz(inp: PlanInput, needs: Needs) -> list[Task]:
                         "origin": r.origin, "dest": r.dest, "date_from": w.start, "date_to": w.end,
                         "out_dows": None if tunisia else sorted(needs.out_slots), "ret_dows": None if tunisia else sorted(needs.ret_dows),
                     },
-                    tier_hours(w.tier, cfg) * slow, (P_TUNISIA if tunisia else P_EXPLORE) + w.tier,
+                    tier_hours(w.tier, cfg) * slow, P_TUNISIA if tunisia else P_EXPLORE, w.tier,
                 )
             )  # fmt: skip
     return tasks

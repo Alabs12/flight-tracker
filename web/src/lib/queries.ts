@@ -32,6 +32,13 @@ export async function getOrigins(): Promise<{ iata: string; city: string; origin
     FROM origin_settings s JOIN airports a USING (iata) ORDER BY origin_group, a.iata`;
 }
 
+/** Without an explicit max price the watch's own limits apply (also the stricter ones of "only if cheap"
+ * origins), except for a chosen day: tapping a dear day in the heatmap must show its trips. */
+function priceCondition(f: Filters) {
+  if (f.maxPrice !== null) return sql()`AND t.total_eur <= ${f.maxPrice}`;
+  return f.date ? sql()`` : sql()`AND t.total_eur <= t.max_allowed_eur`;
+}
+
 function conditions(watchId: number, f: Filters, skip: { date?: boolean; price?: boolean } = {}) {
   const s = sql();
   return s`
@@ -43,7 +50,7 @@ function conditions(watchId: number, f: Filters, skip: { date?: boolean; price?:
     ${f.nightsMin !== null ? s`AND t.nights >= ${f.nightsMin}` : s``}
     ${f.nightsMax !== null ? s`AND t.nights <= ${f.nightsMax}` : s``}
     ${f.maxVacation !== null ? s`AND t.vacation_days <= ${f.maxVacation}` : s``}
-    ${f.maxPrice !== null && !skip.price ? s`AND t.total_eur <= ${f.maxPrice}` : s``}
+    ${skip.price ? s`` : priceCondition(f)}
     ${f.stops === "direct" ? s`AND t.stops = 0` : s``}
     ${f.date && !skip.date ? s`AND t.out_date = ${f.date}` : s``}`;
 }

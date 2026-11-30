@@ -153,10 +153,15 @@ def test_google_time_filtered_calendar_is_never_cheaper():
     assert evening[date(2027, 2, 7)] == 56 and whole[date(2027, 2, 7)] == 40
 
 
-@pytest.mark.parametrize("name", ["calendar_throttled_bare.txt", "calendar_error_detail.txt"])
-def test_google_error_13_means_slow_down(name):
-    with pytest.raises(Throttled, match="13"):
-        parse_calendar((G / name).read_text())
+def test_google_bare_error_is_a_rate_limit():
+    with pytest.raises(Throttled, match="rate limit"):
+        parse_calendar((G / "calendar_throttled_bare.txt").read_text())
+
+
+def test_google_detailed_error_is_intermittent():
+    with pytest.raises(SourceError, match="intermittent") as info:
+        parse_calendar((G / "calendar_error_detail.txt").read_text())
+    assert not isinstance(info.value, Throttled)
 
 
 def test_google_calendar_request_and_fares():
@@ -173,12 +178,13 @@ def test_google_calendar_request_and_fares():
         src.calendar("BSL", "BCN", date(2027, 2, 1), date(2027, 4, 3))
 
 
-def test_google_calendar_retries_error_13_exactly_once():
+@pytest.mark.parametrize(("name", "requests"), [("calendar_error_detail.txt", 2), ("calendar_throttled_bare.txt", 1)])
+def test_google_calendar_retries_only_intermittent_errors_and_only_once(name, requests):
     seen: list = []
-    src = make(GoogleFlightsSource, serve((G / "calendar_throttled_bare.txt").read_text(), seen=seen))
-    with pytest.raises(Throttled):
+    src = make(GoogleFlightsSource, serve((G / name).read_text(), seen=seen))
+    with pytest.raises(SourceError):
         src.calendar("BSL", "NBE", date(2027, 2, 1), date(2027, 2, 28))
-    assert len(seen) == 2
+    assert len(seen) == requests
 
 
 def test_google_page_direct_flight_with_details():

@@ -1,0 +1,28 @@
+name: probe
+
+# Tests every source live from a GitHub runner and prints a table (also in the run summary).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    defaults:
+      run:
+        working-directory: fetcher
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: fetcher/pyproject.toml
+      - run: pip install -q .
+      - name: Probe all sources
+        env:
+          PYTHONPATH: src
+        run: python probe.py

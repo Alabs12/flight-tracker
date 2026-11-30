@@ -44,6 +44,7 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
       { key: "source_shares", label: "Time share per source", help: "Should add up to 1.", type: "json", fallback: { google: 0.45, ryanair: 0.3, wizz: 0.25 } },
       { key: "max_requests", label: "Request cap per run", help: "", type: "json", fallback: { google: 35, ryanair: 120, wizz: 80 } },
       { key: "pacing_seconds", label: "Pause between requests [min, max]", help: "Keep these generous.", type: "json", fallback: { google: [4, 8], ryanair: [1, 3], wizz: [1, 3] } },
+      { key: "google_window_days", label: "Google calendar window (days)", help: "Longer windows need fewer requests but failed more often.", type: "number", fallback: 31, min: 7, max: 61 },
       { key: "google_detail_pages", label: "Google detail pages per run", help: "Flight times and numbers of the cheapest trips.", type: "number", fallback: 10, min: 0, max: 60 },
       { key: "google_fallback_pages", label: "Google fallback pages per run", help: "Used only while the calendar is refused.", type: "number", fallback: 25, min: 0, max: 60 },
       { key: "breaker_threshold", label: "Stop a source after errors in a row", help: "", type: "number", fallback: 4, min: 1, max: 20 },

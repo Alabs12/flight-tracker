@@ -186,7 +186,22 @@ Alerts are sent **instantly** at the end of each fetch run (no digest).
 
 Each phase ends with a short demo to Ala (screenshot or Telegram message) before the next one starts.
 
-### Phase 0: Probes (1 evening)
+> **Status 2026-11-30: all phases are built** (in one session, on Ala's request without demos in between). What remains is deployment:
+> `docs/DEPLOY.md`. Choices made on the way: `docs/DECISIONS.md`.
+>
+> ☑ = built and tested · 🌐 = also verified against the live service · ☐ = only possible after deployment
+>
+> | Phase | Verified live (from the laptop) | Fixtures or local only | Open until deployed |
+> |---|---|---|---|
+> | 0 | Ryanair, Wizz, Google pages and calendar, easyJet 403 | | ☐ probe from a GitHub runner (the gate), ☐ scheduled runs fire |
+> | 1 | Full 9-minute run with default settings: 210 requests, 815 fares | Change-only history over days | ☐ Neon, ☐ 3 days of scheduled runs |
+> | 2 | Tunisia trips from live prices (open-jaw included) | Telegram against a fake API, low and drop alerts | ☐ first real alert |
+> | 3 | Web app in Chrome, desktop and phone width, live data | "Refresh now" only up to the missing token | ☐ Vercel, ☐ real workflow_dispatch |
+> | 4 | Explore with Ryanair and Wizz (cheapest €41.98) | Google time-filtered calendars in the pipeline | ☐ Google Explore coverage over several days |
+> | 5 | Self-transfer (FKB→STN→DUB→BSL €69.97) | Google connecting itineraries: one live page, pipeline by unit test | |
+> | 6 | Friend login and isolation, PWA files | Source-failure alert, cleanup | ☐ install on a phone |
+
+### ☑ Phase 0: Probes (1 evening)
 - Create the private repo `flight-tracker` (monorepo: `fetcher/`, `web/`, `db/`, `.github/workflows/`).
 - Add the `probe.yml` workflow (manual + cron every 6h for 2 days). It runs small probes and prints results:
   - Ryanair cheapest-per-day FKB→STN and BSL→ZAG for one month.
@@ -197,7 +212,7 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 - Output: `docs/sources.md`, a table of source / works from the GH runner? / blocked? / notes.
 - **Gate:** if Google Flights is blocked from GitHub runners → STOP and ask Ala (options cost money, e.g. a proxy integration).
 
-### Phase 1: Data foundation
+### ☑ Phase 1: Data foundation
 - Create the Neon Postgres DB. Migrations in `db/` (plain SQL or Drizzle, whichever fits the web app best).
 - Fetcher package: source adapter interface `fetch_oneway(origin, dest, date_from, date_to) -> list[Fare]`, plus `discover_routes(origin)`.
 - Route discovery for all Part 1 origin/destination pairs (both directions). Fill `routes`.
@@ -205,13 +220,13 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 - Workflow `fetch.yml` on cron. Secrets: `DATABASE_URL`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`.
 - **Done when:** 3 days of scheduled runs, with no manual fixing, fill fares for BSL→NBE and SXB→TUN.
 
-### Phase 2: Trip engine + Telegram (Part 1)
+### ☑ Phase 2: Trip engine + Telegram (Part 1)
 - Trip builder with nights range, vacation days and BW holidays.
 - One default watch: Tunisia, core origins, 2–5 nights. Max price per origin group comes from Ala (§9). Until he answers, use €120 total for core origins and €80 for STR/FRA/ZRH.
 - Telegram bot (via BotFather). Message shows route, dates/times, airline, total, reason, bag label, booking link.
 - **Done when:** Ala receives a real alert and the dedupe works.
 
-### Phase 3: Web app v1 (Vercel)
+### ☑ Phase 3: Web app v1 (Vercel)
 - Next.js + Tailwind, same look as PlanAla. Single-password login (env var, httpOnly cookie, middleware).
 - Toggle: **Tunisia | Explore**.
 - Tunisia view:
@@ -223,7 +238,7 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 - Health page: last runs, errors per source, Actions minutes used this month.
 - "Refresh now" button → `workflow_dispatch` (fine-grained GitHub token in Vercel env).
 
-### Phase 4: Explore mode, direct flights
+### ☑ Phase 4: Explore mode, direct flights
 - Discover all direct destinations from BSL/SXB/FKB (Ryanair/Wizz explore + route discovery for easyJet/Vueling/Volotea via Google).
 - Fetch only pattern-relevant days (Thu/Fri out, Sun/Mon back). This keeps volume low.
 - Open-jaw returns between BSL/SXB/FKB.
@@ -234,7 +249,7 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
   - Optional map.
   - Filters: country/region, max price, pattern, max vacation days.
 
-### Phase 5: Explore mode, with stops
+### ☑ Phase 5: Explore mode, with stops
 - No Kiwi API (not available). Two sources:
   1. **Self-transfer combos** from the stored one-way data: origin→hub direct + hub→destination direct (same on the way back).
      - Minimum connection 3h on the same day. A stopover of up to 48h is allowed as a setting (Ala is fine staying in the hub country).
@@ -242,7 +257,7 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
      - Hubs to seed: STN, BGY, BCN, BUD, PMI, plus whatever Phase 4 shows as cheap.
   2. **Google Flights** connecting itineraries for a short list of destinations Ala marks as interesting. This uses more requests, so keep the list small.
 
-### Phase 6: Polish
+### ☑ Phase 6: Polish
 - Friends: `users` + per-user watches + their own Telegram chat ID. Still password- or invite-only.
 - Source health alerts (Telegram message if a source fails 3 runs in a row).
 - PWA install. Monthly cleanup job for old `fare_history` once DB size passes 70%.

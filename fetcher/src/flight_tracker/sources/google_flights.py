@@ -7,8 +7,9 @@ Two surfaces, both read with plain httpx:
 - Result page (the fast-flights query, ~2 MB): all flights of one date with times and numbers.
   Used for the few legs that matter, and as fallback when the calendar is throttled.
 
-The calendar answers bursts with a bare error [13]. That is a rate limit: we slow down and stop,
-we never try to get around it.
+The calendar has two kinds of error [13], both seen live on 2026-11-30:
+- with an ErrorResponse inside: intermittent, the same query works a little later;
+- bare, after a burst of requests: a rate limit. We slow down and stop, we never try to get around it.
 """
 
 from __future__ import annotations
@@ -80,8 +81,10 @@ def parse_calendar(text: str) -> dict[date, Decimal]:
     except (ValueError, IndexError) as exc:
         raise SourceError(f"unreadable calendar answer: {text[:80]!r}") from exc
     if len(head) < 3 or head[2] is None:
-        code = head[5][0] if len(head) > 5 and head[5] else "?"
-        raise Throttled(f"calendar error [{code}]")
+        error = head[5] if len(head) > 5 and head[5] else ["?"]
+        if len(error) > 1:
+            raise SourceError(f"calendar error [{error[0]}] (intermittent)")
+        raise Throttled(f"calendar error [{error[0]}] (rate limit)")
     payload = json.loads(head[2])
     out: dict[date, Decimal] = {}
     for item in (payload[1] if len(payload) > 1 else None) or []:
@@ -213,9 +216,11 @@ class GoogleFlightsSource(Source):
             try:
                 return parse_calendar(self.http.request("POST", CALENDAR_URL, data=body).text)
             except Throttled:
-                if attempt:
+                raise  # asking again right away would make it worse
+            except SourceError as exc:
+                if attempt or "intermittent" not in str(exc):
                     raise
-                self.http.backoff(2)  # about 8 s, once: isolated [13]s do recover
+                self.http.backoff(2)  # about 8 s, once
         raise AssertionError("unreachable")
 
     def day_page(self, origin: str, dest: str, day: date, *, hours: list[int] | None = None, max_stops: int = 0) -> list[Fare]:

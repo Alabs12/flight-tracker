@@ -375,7 +375,7 @@ def record_alerts(conn: Conn, rows: Iterable[tuple[int, str, str, Decimal, str]]
 
 
 def load_fetch_state(conn: Conn) -> dict[str, dict[str, Any]]:
-    return {r["task_key"]: r for r in conn.execute("SELECT task_key, last_ok_at, last_try_at, fails FROM fetch_state")}
+    return {r["task_key"]: r for r in conn.execute("SELECT task_key, last_ok_at, last_try_at, fails, last_count FROM fetch_state")}
 
 
 def save_fetch_state(conn: Conn, key: str, now: datetime, ok: bool, count: int = 0) -> None:

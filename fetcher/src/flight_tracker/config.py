@@ -10,7 +10,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -66,6 +66,7 @@ class AppConfig(BaseModel):
     run_budget_seconds: int = 540
     source_shares: dict[str, float] = {"google": 0.45, "ryanair": 0.30, "wizz": 0.25}
     max_requests: dict[str, int] = {"google": 35, "ryanair": 120, "wizz": 80}
+    google_window_days: int = Field(default=31, ge=7, le=61)  # calendar request size; longer ones failed more often (docs/sources.md)
     google_detail_pages: int = 10
     google_fallback_pages: int = 25  # result pages per run while the calendar is refused
     pacing_seconds: dict[str, tuple[float, float]] = {

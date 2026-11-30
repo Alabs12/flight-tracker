@@ -36,9 +36,10 @@ def plan(watches, **kw) -> PlanInput:
 
 def test_windows_respect_tier_borders_and_cover_the_horizon_without_gaps():
     ws = rolling_windows(TODAY, CFG)
-    assert (ws[0].start, ws[0].end, ws[0].tier) == (TODAY, TODAY + timedelta(days=60), 1)
-    assert [w.tier for w in ws] == [1, 2, 2, 3, 3, 3, 3]
-    assert ws[2].end == TODAY + timedelta(days=180) and ws[-1].end == TODAY + timedelta(days=400)
+    assert (ws[0].start, ws[0].end, ws[0].tier) == (TODAY, TODAY + timedelta(days=30), 1)
+    assert [w.tier for w in ws[:7]] == [1, 1, 2, 2, 2, 2, 3]
+    assert ws[1].end == TODAY + timedelta(days=60) and ws[5].end == TODAY + timedelta(days=180) and ws[-1].end == TODAY + timedelta(days=400)
+    assert [w.tier for w in rolling_windows(TODAY, AppConfig(google_window_days=61))] == [1, 2, 2, 3, 3, 3, 3]
     for a, b in pairwise(ws):
         assert b.start == a.end + timedelta(days=1)
     assert all((w.end - w.start).days < MAX_WINDOW_DAYS for w in ws)
@@ -53,8 +54,8 @@ def test_month_windows_start_today_and_never_exceed_a_month():
 def test_tiers_follow_the_plan():
     tasks = {t.key: t for t in build_tasks(plan([tunisia()]))}
     assert tasks["google:BSL-NBE:day:w0"].interval_h == CFG.tier1_hours < 6
-    assert tasks["google:NBE-BSL:day:w1"].interval_h == CFG.tier2_hours < 24
-    assert tasks["google:BSL-NBE:day:w3"].interval_h == CFG.tier3_hours < 72
+    assert tasks["google:NBE-BSL:day:w2"].interval_h == CFG.tier2_hours < 24
+    assert tasks["google:BSL-NBE:day:w6"].interval_h == CFG.tier3_hours < 72
 
 
 def test_tunisia_core_comes_before_cheap_only_before_explore():
@@ -125,13 +126,13 @@ def test_due_logic_and_overdue_order():
     st = {
         "google:BSL-NBE:day:w0": state(3),
         "google:NBE-BSL:day:w0": state(5),
-        "google:BSL-NBE:day:w1": state(23),
-        "google:NBE-BSL:day:w1": state(20),
+        "google:BSL-NBE:day:w2": state(23),
+        "google:NBE-BSL:day:w2": state(20),
     }
     keys = [t.key for t in due_tasks(plan([tunisia()], state=st)) if t.kind == "google_calendar"]
     assert "google:BSL-NBE:day:w0" not in keys  # fetched 3 h ago
-    assert "google:NBE-BSL:day:w0" in keys and "google:BSL-NBE:day:w1" in keys
-    assert "google:NBE-BSL:day:w1" not in keys  # daily tier, 20 h ago
+    assert "google:NBE-BSL:day:w0" in keys and "google:BSL-NBE:day:w2" in keys
+    assert "google:NBE-BSL:day:w2" not in keys  # daily tier, 20 h ago
 
 
 def test_disabled_sources_have_no_tasks():
@@ -145,3 +146,39 @@ def test_no_active_watch_means_no_work():
 def test_config_ignores_bad_rows_and_merges_dicts():
     cfg = AppConfig.from_rows({"hubs": ["STN"], "tier1_days": "nonsense", "unknown": 1, "max_requests": {"wizz": 5}})
     assert cfg.hubs == ["STN"] and cfg.tier1_days == 60 and cfg.max_requests == {"google": 35, "ryanair": 120, "wizz": 5}
+
+
+def test_nothing_starves_when_the_budget_is_too_small():
+    """60 Ryanair requests per run, 4 runs a day: after two weeks every kind and tier had its turn."""
+    watches, state, done = [explore(max_stops=1)], {}, set()
+    for run in range(56):
+        now = NOW + timedelta(hours=6 * run)
+        inp = plan(watches, state=state)
+        inp.now = now
+        for task in [t for t in due_tasks(inp) if t.source == "ryanair"][:60]:
+            state[task.key] = {"last_ok_at": now, "fails": 0, "last_count": 5}
+            done.add((task.kind, task.tier))
+    assert {("ryanair_day", 1), ("ryanair_day", 2), ("ryanair_day", 3), ("ryanair_returns", 3), ("ryanair_hub", 1), ("ryanair_hub", 2)} <= done
+    near = [t for t in build_tasks(plan(watches)) if t.kind == "ryanair_day" and t.tier == 1]
+    oldest = min(state[t.key]["last_ok_at"] for t in near)
+    assert NOW + timedelta(hours=6 * 55) - oldest < timedelta(days=3)  # the next 60 days never go stale
+
+
+def test_empty_far_dates_are_asked_less_often_but_near_ones_are_not():
+    def due(key: str, hours: float, count: int) -> bool:
+        st = {key: {"last_ok_at": NOW - timedelta(hours=hours), "fails": 0, "last_count": count}}
+        return key in {t.key for t in due_tasks(plan([tunisia()], state=st))}
+
+    assert due("google:BSL-NBE:day:w9", 80, 3) and not due("google:BSL-NBE:day:w9", 80, 0) and due("google:BSL-NBE:day:w9", 150, 0)
+    assert due("google:BSL-NBE:day:w0", 5, 0)
+
+
+def test_failing_tasks_sink_behind_untried_ones():
+    st = {"google:BSL-NBE:day:w0": {"last_ok_at": None, "fails": 3, "last_count": 0}}
+    keys = [t.key for t in due_tasks(plan([tunisia()], state=st)) if t.kind == "google_calendar"]
+    assert keys.index("google:NBE-BSL:day:w0") < keys.index("google:BSL-NBE:day:w0")
+
+
+def test_tunisia_candidates_come_before_explore():
+    keys = [t.key for t in due_tasks(plan([tunisia(), explore()])) if t.kind == "google_calendar"]
+    assert keys.index("google:FKB-TUN:day:w0") < keys.index("google:BSL-LIS:from18:w0")

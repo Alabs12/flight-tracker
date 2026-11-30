@@ -6,10 +6,15 @@ import { euro } from "@/lib/format";
 
 type Place = { code: string; city: string; price: number; n: number; at: [number, number]; href: string };
 
-/** Cheapest trip per destination. Prices are labelled for the cheapest ten; the rest on hover. */
+/** Cheapest trip per destination. The cheapest ones carry a price label, the rest show it on hover or focus. */
 export function DestinationMap({ shapes, home, places }: { shapes: string[]; home: { code: string; at: [number, number] }[]; places: Place[] }) {
   const [focus, setFocus] = useState<Place | null>(null);
   const inside = places.filter((p) => p.at[0] > 0 && p.at[0] < 900 && p.at[1] > 0 && p.at[1] < 620);
+  // Cheapest first; a label that would cover an earlier one is left to the hover text.
+  const labelled = inside.reduce<Place[]>((kept, p) => {
+    const clear = kept.every((k) => Math.abs(k.at[0] - p.at[0]) > 62 || Math.abs(k.at[1] - p.at[1]) > 18);
+    return clear && kept.length < 12 ? [...kept, p] : kept;
+  }, []);
   return (
     <section className="card overflow-hidden" aria-label="Map of destinations">
       <p className="min-h-9 px-4 pt-3 text-sm text-muted" aria-live="polite">
@@ -25,7 +30,7 @@ export function DestinationMap({ shapes, home, places }: { shapes: string[]; hom
             <circle cx={p.at[0]} cy={p.at[1]} r={focus?.code === p.code ? 8 : 6} fill="var(--series-1)" stroke="var(--surface)" strokeWidth="2" />
           </Link>
         ))}
-        {inside.slice(0, 10).map((p) => (
+        {labelled.map((p) => (
           <text key={p.code} x={p.at[0] + 10} y={p.at[1] + 5} fontSize="15" fontWeight="600" fill="var(--ink)" stroke="var(--surface)" strokeWidth="4" paintOrder="stroke" pointerEvents="none">
             {euro(Math.round(p.price))}
           </text>

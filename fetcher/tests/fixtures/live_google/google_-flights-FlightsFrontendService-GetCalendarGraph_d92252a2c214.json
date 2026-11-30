@@ -1,0 +1,7 @@
+{
+ "url": "https://www.google.com/_/FlightsFrontendUi/data/travel.frontend.flights.FlightsFrontendService/GetCalendarGraph?hl=en&gl=DE&curr=EUR",
+ "status": 200,
+ "content_type": "application/json; charset=utf-8",
+ "body": ")]}'\n\n[[\"wrb.fr\",null,null,null,null,[13,null,[[\"type.googleapis.com/travel.frontend.flights.ErrorResponse\",[[null,[[0,0,0],null,null,null,null,[[0]]],0,\"TOKEN\",\"TOKEN\"],0]]]]],[\"di\",42],[\"af.httprm\",41,\"5885987056966135727\",6]]",
+ "request_body": "f.req=%5Bnull%2C%22%5Bnull%2C%5Bnull%2Cnull%2C2%2Cnull%2C%5B%5D%2C1%2C%5B1%2C0%2C0%2C0%5D%2Cnull%2Cnull%2Cnull%2Cnull%2Cnull%2Cnull%2C%5B%5B%5B%5B%5B%5C%22BSL%5C%22%2C0%5D%5D%5D%2C%5B%5B%5B%5C%22NBE%5C%22%2C0%5D%5D%5D%2Cnull%2C1%2Cnull%2Cnull%2C%5C%222026-11-30%5C%22%2Cnull%2Cnull%2Cnull%2Cnull%2Cnull%2Cnull%2Cnull%2C3%5D%5D%2Cnull%2Cnull%2Cnull%2C1%5D%2C%5B%5C%222026-11-30%5C%22%2C%5C%222027-01-29%5C%22%5D%5D%22%5D"
+}

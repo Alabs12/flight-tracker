@@ -43,6 +43,7 @@ class SourceStats:
     changed: int = 0
     last_error: str = ""
     seconds: float = 0.0
+    failed_tasks: list[Task] = field(default_factory=list)
 
     @property
     def status(self) -> str:
@@ -180,11 +181,13 @@ class Runner:
             try:
                 self._discover(sources[name], stats, deadline)
                 self._fetch_source(sources[name], stats, deadline)
+                if name == "google":
+                    self._fallback(sources[name], stats, deadline)
             except Exception as exc:  # one broken source never fails the run
                 log.exception("source %s crashed", name)
                 stats.failed += 1
                 stats.last_error = f"{type(exc).__name__}: {exc}"
-            stats.seconds = self.clock() - began
+            stats.seconds = self.clock() - began  # includes the fallback pages
             log.info(
                 "%s: %s, %d/%d tasks, %d failed, %d fares, %d changed, %d requests",
                 name,
@@ -223,6 +226,7 @@ class Runner:
             except SourceError as exc:
                 source.breaker.error(exc)
                 stats.failed += 1
+                stats.failed_tasks.append(task)
                 stats.last_error = f"{task.key}: {type(exc).__name__}: {exc}"
                 log.warning("%s", stats.last_error)
                 db.save_fetch_state(self.conn, task.key, self.now, ok=False)
@@ -288,27 +292,32 @@ class Runner:
     # --- flight details for Google legs ----------------------------------------------------------
 
     def _enrich(self, source: Source) -> None:
-        """Fetches times and flight numbers for the Google legs of the cheapest trips.
+        """Fetches times and flight numbers for the Google legs of the cheapest trips."""
+        self._pages(source, self._detail_targets(), self.config.google_detail_pages, self.config.run_budget_seconds)
 
-        If the calendar was refused, the pages also refresh the known Tunisia dates (fallback).
-        """
+    def _fallback(self, source: Source, stats: SourceStats, deadline: float) -> None:
+        """Tunisia routes whose calendar failed in this run are refreshed from result pages instead."""
+        targets = self._fallback_targets(self.needs(), stats.failed_tasks, everything=source.breaker.open)
+        if targets:
+            self.result.notes.append("google calendar incomplete, used result pages")
+            self._pages(source, targets, self.config.google_fallback_pages, deadline)
+
+    def needs(self) -> PlanNeeds:
+        inp = self.plan_input()
+        return PlanNeeds.from_watches(inp.watches, inp.core_origins)
+
+    def _pages(self, source: Source, targets: list[tuple[str, str, date]], limit: int, deadline: float) -> None:
         assert isinstance(source, GoogleFlightsSource)
         stats = self.result.stats["google"]
         began = self.clock()
-        inp = self.plan_input()
-        needs = PlanNeeds.from_watches(inp.watches, inp.core_origins)
-        targets = self._detail_targets()
-        limit = self.config.google_detail_pages
-        if source.breaker.open:
-            limit = self.config.google_fallback_pages
-            targets = list(dict.fromkeys([*targets, *self._fallback_targets(needs)]))
-            self.result.notes.append("google calendar refused, used result pages")
-        # The pages may use a few requests beyond the calendar cap; time is the hard limit.
+        needs, times = self.needs(), db.load_origin_times(self.conn)
+        # Pages come on top of the calendar cap; their own limit and the time are the hard limits.
         source.http.max_requests = source.requests + limit
         for origin, dest, day in targets[:limit]:
-            if self.elapsed() >= self.config.run_budget_seconds or source.page_breaker.open:
+            if self.elapsed() >= deadline or source.page_breaker.open:
                 break
-            hours = sorted(h for h in out_hours(origin, needs, inp.origin_times) if h is not None)
+            hours = sorted(h for h in out_hours(origin, needs, times) if h is not None)
+            stats.due += 1
             try:
                 fares = source.day_page(origin, dest, day, hours=hours)
             except BudgetExceeded:
@@ -323,7 +332,6 @@ class Runner:
             db.retire_missing(self.conn, source.name, origin, dest, day, day, fares)
             seen, changed = db.upsert_fares(self.conn, fares, self.now)
             stats.done += 1
-            stats.due += 1
             stats.seen += seen
             stats.changed += changed
         stats.seconds += self.clock() - began
@@ -339,13 +347,16 @@ class Runner:
                 break
         return list(targets)
 
-    def _fallback_targets(self, needs: PlanNeeds) -> list[tuple[str, str, date]]:
+    def _fallback_targets(self, needs: PlanNeeds, failed: list[Task], *, everything: bool) -> list[tuple[str, str, date]]:
         """Least recently seen known Tunisia dates, so prices keep moving while the calendar is refused.
 
         Active routes without any stored fare (cold start) are sampled first: a page for a day
         without flights names the nearby operating dates.
         """
         tunisia = {"o": sorted(needs.tunisia_origins), "x": sorted(needs.tunisia_dests)}
+        broken = {(t.args["origin"], t.args["dest"]) for t in failed if t.kind == "google_calendar" and t.args["date_from"] <= self.today}
+        if not everything and not broken:
+            return []
         empty = self.conn.execute(
             """SELECT origin, dest FROM routes r WHERE source = 'google' AND status = 'active'
                  AND ((origin = ANY(%(o)s) AND dest = ANY(%(x)s)) OR (origin = ANY(%(x)s) AND dest = ANY(%(o)s)))
@@ -359,10 +370,11 @@ class Runner:
             """SELECT origin, dest, dep_date, min(last_seen) AS seen FROM fares
                WHERE source = 'google' AND stops = 0 AND dep_date BETWEEN %(t)s AND %(t)s::date + %(d)s
                  AND ((origin = ANY(%(o)s) AND dest = ANY(%(x)s)) OR (origin = ANY(%(x)s) AND dest = ANY(%(o)s)))
-               GROUP BY origin, dest, dep_date ORDER BY seen, dep_date LIMIT 30""",
+               GROUP BY origin, dest, dep_date ORDER BY seen, dep_date LIMIT 200""",
             {"t": self.today, "d": self.config.tier1_days, **tunisia},
         )
-        return cold + [(r["origin"], r["dest"], r["dep_date"]) for r in rows]
+        known = [(r["origin"], r["dest"], r["dep_date"]) for r in rows]
+        return [t for t in [*cold, *known] if everything or t[:2] in broken]
 
     # --- trips -----------------------------------------------------------------------------------
 

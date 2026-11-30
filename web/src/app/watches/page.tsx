@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { logout } from "@/lib/actions";
 import { requireUser } from "@/lib/auth";
 import { euro } from "@/lib/format";
 import { getWatches } from "@/lib/queries";
@@ -38,6 +39,7 @@ export default async function WatchesPage() {
           </li>
         ))}
       </ul>
+      <form action={logout} className="sm:hidden"><button className="btn">Log out</button></form>
     </div>
   );
 }
