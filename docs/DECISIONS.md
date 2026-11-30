@@ -1,6 +1,6 @@
 # Decisions
 
-Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is unchanged.
+Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is unchanged except for what Ala changed (marked there).
 
 ## Data and sources
 
@@ -8,7 +8,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
    the same site gives up to 61 days in 4 KB (31 used by default), optionally with a departure-hour filter. It is throttled easily (see `sources.md`),
    so pages remain for flight details and as Tunisia fallback. `fast-flights` builds the queries; the parsing is our own because 3.1.0
    ignores the "best flights" block and flight numbers.
-2. **No bot-protection workarounds.** easyJet (403) and Wizz availability search (gate) are not used. A refusal opens the circuit breaker.
+2. **No bot-protection workarounds.** easyJet, Transavia, Eurowings, Norwegian (403), Nouvelair (encrypted key) and Wizz availability search (gate) are not used. A refusal opens the circuit breaker.
 3. **Ryanair:** besides cheapest-per-day, the single-day search (all destinations, departure-time filter) and the round-trip search are
    used. Cheapest-per-day names only one flight per day and would hide the evening flight that Explore needs.
 4. **Wizz** has no arrival times in the timetable: estimated from the distance, shown with `~`. Prices in CHF and other currencies are
@@ -51,5 +51,38 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 26. "Refresh now": at most every 30 minutes; "Recompute": every 3 minutes.
 27. Migrations are plain SQL with a small runner; there is also a `migrate` workflow.
 28. `pax` is stored but unused; all prices are for 1 adult.
-29. `fetch.yml` uses four cron lines with different odd minutes instead of random sleeping, which would burn Actions minutes.
+29. *(replaced by 32)*
 30. Recorded Google pages are reduced to the flight data: full pages contain the location of the requesting IP address.
+
+## More capacity and sources (Phase 7, 2026-11-30)
+
+31. **Honest client name.** Kiwi, Volotea, Tunisair, Ryanair and easyJet's probe send `flight-tracker/1.0 (personal use)`. One test request
+    each with that name failed for Wizz (no JSON) and Google (consent page), so these two keep the fixed Firefox name they had since
+    Phase 0 (and Google its consent cookie). Nothing rotates. **Ala decides** whether that fits "no faked identities"; to drop them:
+    Settings → Disabled sources.
+32. **Hourly cron in two lines.** A private repo would burn its 2,000 minutes within days, so there only the 4 old hours run (§10).
+    Public = every hour. The switch is the `if:` in `fetch.yml`; nothing to change by hand.
+33. **More runs, smaller runs:** caps per run are lower (Google 20, Ryanair 45, Wizz 35, Kiwi 25), so requests are spread over the day. How
+    often a date is asked depends on the tiers, not on the number of runs or workers.
+34. **Queue = `fetch_state`.** The planner computes what is due; the lease columns decide who does it (batches of 5, `FOR UPDATE SKIP LOCKED`,
+    15 minutes). A lease also fails if somebody finished the task after planning. No second table to keep in step.
+35. **Direct Neon address for fetchers.** Session advisory locks do not survive Neon's pooler, so `-pooler` is removed from the host name.
+    The web app keeps the pooled one.
+36. **Heartbeat only at the start and end of a run**, no connection in between: a polling worker would keep Neon awake. "on" on Health
+    therefore means "seen within one interval plus 20 minutes".
+37. **Trips and alerts run under one lock**, so two runs ending together alert once. A worker without Telegram token leaves the alerts to GitHub.
+38. **Neon estimate = time awake × CU**: every run plus 5 idle minutes, overlaps once, plus 1 h a day for the app. Projection at the pace of
+    the last 7 days. A skipped run still wakes the database for a moment (it has to look), which the estimate includes. Recompute is never skipped.
+39. **Merging keeps one row per source** and groups them (`group_id`): each source's history and contradiction rules stay intact, readers
+    take the cheapest. Key: flight number + date; sources without numbers by airline + departure minute. Ryanair, Wizz and easyJet
+    sister codes count as one airline. Day prices without a flight (Google calendar, Tunisair) stay separate. History and all-time low
+    use the cheapest source at each moment.
+40. **Connecting trips must beat the nonstop** trip of the same destination and dates. Kiwi combinations of airlines that do not cooperate carry a warning.
+41. **Kiwi:** an answer of 50 rows counts as cut off and retires nothing; Tunisia windows are 14 days and split when cut off. Explore
+    looks 180 days ahead, refreshed 3× less often than the tier. Return searches need airports, so they use the cheapest known ones.
+    The booking link is Kiwi's deep link (a search), because its booking links carry expiring tokens.
+42. **Volotea price** = type R with fee: its minimum equals the advertised one. The files have no link per flight, so the button opens volotea.com.
+43. **Tunisair dinars** use the fixed rate 3.4 (the ECB has none). One check: 211 TND = €62, Google had €64 on that route.
+44. **Public logs:** IPs, database addresses, tokens and user names are redacted; answer bodies and watch names are no longer logged.
+45. **Keepalive** enables `fetch`, `cleanup` and itself, but not a workflow you disabled by hand. That the API call restarts GitHub's 60 days
+    is widely reported, not documented by GitHub.

@@ -4,7 +4,7 @@ import { PriceChart } from "@/components/price-chart";
 import { legTime } from "@/components/trip-list";
 import { requireUser } from "@/lib/auth";
 import type { Search } from "@/lib/filters";
-import { ago, airline, dayYear, euro, stamp, vacation } from "@/lib/format";
+import { ago, airline, dayYear, euro, sourceList, sourceName, stamp, vacation } from "@/lib/format";
 import { combine } from "@/lib/history";
 import { getAirports, getAlertsFor, getFares, getHistory, getTripVariants, getWatch } from "@/lib/queries";
 import type { Fare } from "@/lib/types";
@@ -44,6 +44,7 @@ export default async function TripPage({ searchParams }: { searchParams: Promise
           <div className="font-medium">{[f.origin, ...f.via, f.dest].map(name).join(" → ")}</div>
           <div className="text-sm">{dayYear(f.dep_date)} · {legTime(f)}{f.arr_estimated ? " (arrival estimated)" : ""}</div>
           <div className="text-sm text-muted">{airline(f.carrier)} {f.flight_no} · {f.bag_label || "check bag rules"} · seen {ago(f.last_seen)}</div>
+          <div className="text-sm text-muted">{f.sources.length > 1 ? "Found on " : "Source: "}{sourceList(f.sources) || sourceName(f.source)}</div>
         </div>
         {f.booking_url && <a className="btn btn-primary" href={f.booking_url} target="_blank" rel="noreferrer">Book {euro(f.price)}</a>}
       </li>

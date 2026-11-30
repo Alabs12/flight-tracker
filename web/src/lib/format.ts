@@ -29,3 +29,11 @@ export const AIRLINES: Record<string, string> = {
   PC: "Pegasus", TK: "Turkish", TO: "Transavia", AT: "Royal Air Maroc", A3: "Aegean", DY: "Norwegian", XC: "Corendon",
 };
 export const airline = (code: string) => AIRLINES[code] ?? (code || "Airline on booking page");
+
+export const SOURCE_NAMES: Record<string, string> = { kiwi: "Kiwi.com", google: "Google Flights", tunisair: "Tunisair", volotea: "Volotea", ryanair: "Ryanair", wizz: "Wizz Air" };
+export const sourceName = (source: string) => SOURCE_NAMES[source] ?? source;
+
+/** "Google Flights €32, Kiwi.com €47" when several sources list the flight. */
+export function sourceList(sources: { source: string; price: number }[]): string {
+  return sources.length > 1 ? sources.map((s) => `${sourceName(s.source)} ${euro(s.price)}`).join(", ") : sources.map((s) => sourceName(s.source)).join("");
+}

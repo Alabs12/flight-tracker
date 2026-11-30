@@ -42,25 +42,38 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `min_connection_minutes` | 180 | Between separate tickets |
 | `min_dest_hours` | 12 | Shortest stay at the destination on self-transfer trips |
 | `hub_horizon_days` | 120 | How far ahead hub flights are fetched |
-| `run_budget_seconds` | 540 | Fetch time per run; the job is killed at 12 minutes |
-| `source_shares` | google .45, ryanair .30, wizz .25 | Time per source; unused time moves on |
-| `max_requests` | google 35, ryanair 120, wizz 80 | Request cap per run |
-| `pacing_seconds` | google 4-8, others 1-3 | Random pause between requests |
+| `run_budget_seconds` | 480 | Fetch time per run; the job is killed at 12 minutes |
+| `source_shares` | kiwi .25, google .30, tunisair .05, volotea .05, ryanair .20, wizz .15 | Time per source; unused time moves on. A run with fewer sources shares the whole time |
+| `max_requests` | kiwi 25, google 20, tunisair 10, volotea 8, ryanair 45, wizz 35 | Request cap per run (24 runs a day) |
+| `pacing_seconds` | kiwi 3-6, google 4-8, tunisair and volotea 2-4, ryanair and wizz 1-3 | Random pause between requests |
 | `google_window_days` | 31 | Days per calendar request (7 to 61); longer ones failed more often |
 | `google_detail_pages` | 10 | Pages per run for flight times of the cheapest trips |
 | `google_fallback_pages` | 25 | Pages per run when the calendar fails for Tunisia |
 | `breaker_threshold` | 4 | Errors in a row that stop a source for the run |
-| `disabled_sources` | none | `google`, `ryanair`, `wizz` |
+| `kiwi_horizon_days` | 180 | Explore days ahead at Kiwi (Tunisia: `horizon_days`) |
+| `kiwi_max_stops` | 2 | Stops per direction, for watches that allow stops |
+| `kiwi_slowdown` | 3 | Explore searches at Kiwi run this many times less often than the tier |
+| `kiwi_return_dests` | 25 | Airports per return search |
+| `lease_minutes` | 15 | After this long the tasks of a crashed worker are free again |
+| `disabled_sources` | none | `kiwi`, `google`, `tunisair`, `volotea`, `ryanair`, `wizz` |
 | `horizon_days` | 400 | Look-ahead |
-| `tier1_days`, `tier2_days` | 60, 180 | Every run / once a day / every 3 days |
+| `tier1_days`, `tier2_days` | 60, 180 | Every 4.5 h / once a day / every 3 days |
 | `expensive_route_factor`, `_slowdown` | 1.5, 3 | Dear Explore routes are refreshed less often |
 | `pax` | 1 | Reserved; prices are per adult |
 | `db_limit_mb`, `db_warn_pct` | 512, 70 | Database warning |
-| `actions_minutes_limit`, `_warn` | 2000, 1600 | Health page |
+| `actions_minutes_limit`, `_warn` | 0, 1600 | Health page. 0 = unlimited (public repo); private repo: 2000 |
+| `neon_cu_hours` | 100 | Included per month; 0 = no limit and no guard |
+| `neon_compute_cu` | 0.25 | Must match the fixed size in Neon |
+| `neon_idle_minutes`, `neon_other_hours_day` | 5, 1 | Idle time after a run; hours a day for visits to the app |
+| `neon_warn_pct`, `neon_skip_pct` | 70, 90 | Warning on Health; fetch runs are skipped |
+| `neon_guard` | on | Off = never skip |
 | `run_overhead_seconds` | 75 | Job setup time in the minutes estimate |
 
 Without a field in the app (insert into `app_settings` by SQL if ever needed): `tier1_hours` 4.5, `tier2_hours` 22, `tier3_hours` 70,
 `stale_days` [3, 6, 14], `alert_baseline_min_days` 5, `browse_factor` 1.5, `trips_per_out_date` 12, `max_cached_trips` 6000.
+
+At the defaults Neon is awake about 14 minutes an hour: roughly 43 CU-hours a month at 0.25 CU, plus 8 for the app. The laptop adds little
+as long as its runs overlap the idle time.
 
 ## People (app → Settings)
 
@@ -75,7 +88,9 @@ A friend finds the chat id the same way (press Start in the bot, then `telegram-
 | GitHub variable | `WEB_URL` | "Open app" button, optional |
 | Vercel | `DATABASE_URL`, `APP_PASSWORD`, `AUTH_SECRET` | required; `AUTH_SECRET` at least 32 characters |
 | Vercel | `GITHUB_TOKEN`, `GITHUB_REPO`, `GITHUB_BRANCH` | "Refresh now" |
-| Local only | `fetcher/.env`, `web/.env.local` | git-ignored |
+| Laptop worker (`.env.worker`) | `DATABASE_URL` | required; Telegram variables optional |
+| Laptop worker | `WORKER_NAME`, `WORKER_SOURCES`, `WORKER_INTERVAL_MIN`, `WORKER_RUN_ON_START` | laptop · google,kiwi · 90 · true |
+| Local only | `fetcher/.env`, `web/.env.local`, `.env.worker` | git-ignored |
 | Local only | `INSECURE_COOKIE=1` | lets `npm start` log in over plain http |
 | Tests | `TEST_DATABASE_URL`, `REQUIRE_DB=1` | database must end in `_test` |
 

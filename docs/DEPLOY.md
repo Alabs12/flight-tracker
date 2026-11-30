@@ -12,9 +12,9 @@ You collect these values on the way (keep them in your password manager, never i
 | `GITHUB_TOKEN` (fine-grained) | 5 | Vercel |
 | Web address | 6 | GitHub variable `WEB_URL` |
 
-## 1. Push the code to a private GitHub repo
+## 1. Push the code to GitHub
 
-Create an empty **private** repo named `flight-tracker` on https://github.com/new (no README, no .gitignore), then:
+Create an empty repo named `flight-tracker` on https://github.com/new (no README, no .gitignore), then:
 
 ```bash
 cd ~/Schreibtisch/flight-tracker
@@ -31,7 +31,9 @@ done; that is harmless. To avoid it: repo → Actions → fetch → "..." → Di
    (Or Vercel → Storage → Neon; the result is the same.)
 2. Click **Connect**, keep **Connection pooling ON**, copy the connection string. It looks like
    `postgresql://<user>:<password>@ep-...-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require&channel_binding=require`
-3. Check the storage limit of the free plan on Neon's pricing page. If it is not 512 MB, change "Database limit" later
+   (The fetcher drops `-pooler` by itself, because its locks need a direct connection.)
+3. **Fix the compute at 0.25 CU**, see step 10.
+4. Check the storage limit of the free plan on Neon's pricing page. If it is not 512 MB, change "Database limit" later
    in the app under Settings.
 
 Create the tables and default data from your laptop:
@@ -43,7 +45,7 @@ python3.12 -m venv .venv
 DATABASE_URL='<your Neon connection string>' .venv/bin/python -m flight_tracker migrate
 ```
 
-Expected output: `applied 001_init.sql` and three `applied seed/...` lines. Running it again is safe.
+Expected output: `applied 001_init.sql`, `applied 002_...` and three `applied seed/...` lines. Running it again is safe.
 (Alternative without Python: do step 3, then run the `migrate` workflow on GitHub.)
 
 ## 3. GitHub secrets
@@ -122,6 +124,8 @@ Repo → Actions → **probe** → Run workflow. After about 2 minutes open the 
 
 | Source | Expected |
 |---|---|
+| kiwi | 2x OK (not yet known from GitHub's addresses) |
+| volotea, tunisair | 1x OK each |
 | ryanair | 5x OK |
 | wizz | 2x OK |
 | google | **pages** OK. Calendar OK, or error [13] (see below) |
@@ -133,34 +137,58 @@ Repo → Actions → **probe** → Run workflow. After about 2 minutes open the 
 
 ## 8. First run of `fetch`
 
-Actions → **fetch** → (enable it if you disabled it) → Run workflow → mode `fetch`. It takes about 10 minutes.
+Actions → **fetch** → (enable it if you disabled it) → Run workflow → mode `fetch`. It takes up to 10 minutes.
 
 The first runs only cover part of the routes: never-fetched tasks are worked off by priority. Expect Tunisia and the next weekends
-first, and a complete picture after 2 to 4 days.
+first, and a complete picture after 1 to 2 days of hourly runs.
 
 ## 9. Check that everything works
 
 - [ ] The fetch run is green, and its log ends with `trips per watch: ...`.
-- [ ] App → **Health**: newest run `ok` or `partial`, all three sources with a recent success.
+- [ ] App → **Health**: newest run `ok` or `partial`, the sources with a recent success, worker `github` is on.
 - [ ] App → **Explore** shows trips, cheapest first; booking links open the right flight.
 - [ ] App → **Tunisia** shows the heatmap once the first BSL/SXB fares are stored.
 - [ ] Telegram: up to 10 deals plus one summary after the first run. A second run does not repeat them.
 - [ ] **Refresh now** answers "Started. New prices in about 10 minutes." and a run appears under Actions.
 - [ ] Next morning: there are scheduled runs under Actions (`schedule` trigger). GitHub may start them late.
 - [ ] Phone: open the app → Share or menu → **Add to Home Screen**.
-- [ ] After a week: Health → projected Actions minutes below 1,600.
+- [ ] After a week: Health → Neon compute below 70%, and close to the number in the Neon console.
 
 Set a GitHub **spending limit of €0** (Settings → Billing → Budgets) so that it can never cost money.
+
+## 10. Neon: fixed 0.25 CU
+
+Neon console → your project → **Branches** → `main`/`production` → **Computes** → Edit: choose **Fixed size** (or minimum and maximum)
+**0.25 CU**, "suspend after inactivity" on (5 minutes is fixed on the free plan) → Save. Otherwise a busy moment scales up and the
+100 CU-hours are gone sooner. The app's Settings must say the same size (default 0.25).
+
+## 11. Make the repo public
+
+Unlimited Actions minutes, and hourly runs start by themselves (a private repo only gets the 4 old runs a day).
+
+1. Decide about the history first (secret scan in the session summary; the commits carry your e-mail address).
+2. Repo → **Settings → General → Danger Zone → Change repository visibility → Public**.
+3. Settings → **Actions → General** → "Approval for running fork pull request workflows": **Require approval for all external contributors**.
+   "Workflow permissions": **Read repository contents** (the keepalive workflow asks for its own right).
+4. Settings → **Advanced Security**: switch on **Secret scanning** and **Push protection**.
+5. GitHub secrets stay secret: workflows from forks never get them. The Actions logs are public; the fetcher removes addresses and tokens.
+6. Actions → **keepalive** → Run workflow once. It must list `fetch.yml: active`.
+
+## 12. Laptop worker
+
+See `DEPLOY-WORKER.md`.
 
 ## Updates and trouble
 
 | Task | How |
 |---|---|
 | New code | `git push`. Vercel deploys by itself; the next fetch uses the new code |
-| New file in `db/migrations` | Run the `migrate` workflow |
+| New file in `db/migrations` | The next `fetch` run applies it. At once: run the `migrate` workflow |
 | Wrong or old results after editing a watch | Watch page → Recompute results |
-| Google error [13] every run | Settings: lower `google` in "Request cap per run" to 20, raise the pause to `[6, 12]` |
+| Google error [13] every run | Settings: lower `google` in "Request cap per run" to 10, raise the pause to `[6, 12]` |
 | A source is down for days | Telegram tells you after 3 runs; the error is on Health. Disable it under Settings if needed |
 | Database nearly full | Run the `cleanup` workflow with `confirm` = `DELETE` (removes departed flights with their history) |
-| Too many Actions minutes | Settings: lower "Fetch time per run" |
+| Neon estimate above 70% | Settings: lower "Fetch time per run"; `.env.worker`: raise `WORKER_INTERVAL_MIN` |
+| Kiwi refused (403/429) | It pauses by itself. If it stays: Settings → Disabled sources `kiwi`, and no other address to get around it |
+| No scheduled runs for days | Actions → fetch: enabled? Run `keepalive` by hand |
 | "Refresh now" says the token was refused | Create a new token (step 5), update it in Vercel, redeploy |

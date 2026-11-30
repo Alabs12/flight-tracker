@@ -1,0 +1,21 @@
+# Laptop worker: docker compose -f docker-compose.worker.yml up -d --build   (docs/DEPLOY-WORKER.md)
+name: flight-worker
+services:
+  worker:
+    build:
+      context: .
+      dockerfile: fetcher/Dockerfile
+    image: flight-tracker-worker
+    env_file: .env.worker
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 60s
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"

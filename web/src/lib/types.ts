@@ -44,9 +44,11 @@ export type Fare = {
   flight_no: string;
   stops: number;
   via: string[];
+  separate_tickets: boolean;
   price: number;
   bag_label: string;
   source: string;
+  sources: { source: string; price: number }[];
   booking_url: string;
   last_seen: Date;
 };

@@ -2,11 +2,11 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { cleanUrl } from "@/lib/db";
 import { addDays, monthGrids, todayBerlin, weekday, weekendOf } from "@/lib/dates";
 import { parseFilters, withParams } from "@/lib/filters";
-import { euro, vacation } from "@/lib/format";
-import { combine, heatStep } from "@/lib/history";
+import { euro, sourceList, vacation } from "@/lib/format";
+import { combine, heatStep, mergeSeries } from "@/lib/history";
 import { billedMinutes, monthEstimate } from "@/lib/minutes";
 import { createToken, hashPassword, readToken, safeEqual, verifyPassword } from "@/lib/session";
-import { parseSetting, SETTINGS } from "@/lib/settings";
+import { parseSetting, settingOn, SETTINGS, SOURCES } from "@/lib/settings";
 import { newWatch, watchSchema } from "@/lib/watch-schema";
 
 beforeAll(() => {
@@ -58,6 +58,15 @@ describe("price history", () => {
     const b = [{ t: 3, price: 60 }, { t: 5, price: 80 }, { t: 9, price: 10 }];
     expect(combine([a, b])).toEqual([{ t: 3, price: 110 }, { t: 9, price: 40 }]);
     expect(combine([a, []])).toEqual([]);
+  });
+  it("merges the sources of one flight into the cheapest price", () => {
+    const kiwi = { points: [{ t: 1, price: 47 }, { t: 3, price: 30 }], end: null };
+    const google = { points: [{ t: 2, price: 32 }, { t: 4, price: 28 }], end: 6 };
+    expect(mergeSeries([kiwi, google])).toEqual([{ t: 1, price: 47 }, { t: 2, price: 32 }, { t: 3, price: 30 }, { t: 4, price: 28 }, { t: 6, price: 30 }]);
+    expect(mergeSeries([kiwi])).toBe(kiwi.points);
+    expect(mergeSeries([{ points: [{ t: 5, price: 9 }], end: 5 }, { points: [{ t: 4, price: 8 }], end: 4 }])).toEqual([{ t: 4, price: 8 }, { t: 5, price: 9 }]);
+    expect(sourceList([{ source: "google", price: 32 }, { source: "kiwi", price: 47 }])).toBe("Google Flights €32, Kiwi.com €47");
+    expect(sourceList([{ source: "wizz", price: 32 }])).toBe("Wizz Air");
   });
   it("ranks heat steps by price, cheapest strongest", () => {
     const sorted = [10, 20, 30, 40, 50];
@@ -118,11 +127,20 @@ describe("settings", () => {
     expect(parseSetting(def("alert_redrop_eur"), "7,5")).toBe(7.5);
     expect(parseSetting(def("hubs"), "stn, bgy")).toEqual(["STN", "BGY"]);
     expect(parseSetting(def("disabled_sources"), "")).toEqual([]);
+    expect(parseSetting(def("disabled_sources"), "kiwi, volotea")).toEqual(["kiwi", "volotea"]);
+    expect(parseSetting(def("actions_minutes_limit"), "0")).toBe(0);
+    expect(parseSetting(def("neon_guard"), "false")).toBe(false);
+    expect([settingOn({}, "neon_guard"), settingOn({ neon_guard: false }, "neon_guard")]).toEqual([true, false]);
     expect(parseSetting(def("pacing_seconds"), '{"google":[5,9]}')).toEqual({ google: [5, 9] });
   });
+  it("lists every source in the per-source settings", () => {
+    for (const key of ["source_shares", "max_requests", "pacing_seconds"]) expect(Object.keys(def(key).fallback as object)).toEqual(SOURCES);
+    const shares = Object.values(def("source_shares").fallback as Record<string, number>);
+    expect(shares.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
+  });
   it("rejects bad ones", () => {
-    for (const [key, value] of [["run_budget_seconds", "5000"], ["alert_top_n", ""], ["half_day_return_arrival", "25:00"], ["hubs", "LONDON"], ["disabled_sources", "kiwi"],
-      ["pacing_seconds", '{"google":[0,0]}'], ["max_requests", '{"kiwi":1}'], ["max_requests", "[]"], ["max_requests", "{"]] as const)
+    for (const [key, value] of [["run_budget_seconds", "5000"], ["alert_top_n", ""], ["half_day_return_arrival", "25:00"], ["hubs", "LONDON"], ["disabled_sources", "easyjet"], ["neon_guard", "maybe"], ["neon_compute_cu", "0"],
+      ["pacing_seconds", '{"google":[0,0]}'], ["max_requests", '{"easyjet":1}'], ["max_requests", "[]"], ["max_requests", "{"]] as const)
       expect(() => parseSetting(def(key), value), `${key}=${value}`).toThrow();
   });
   it("every default is valid", () => {

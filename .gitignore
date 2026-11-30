@@ -1,5 +1,6 @@
 .env
 .env.local
+.env.worker
 .venv/
 __pycache__/
 *.egg-info/

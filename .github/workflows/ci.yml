@@ -1,6 +1,6 @@
 name: ci
 
-# Private repo: CI minutes count against the same 2,000. Docs-only changes do not run it.
+# Docs-only changes do not run it. Pull requests from forks run without any secret.
 on:
   push:
     branches: [main]

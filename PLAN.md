@@ -1,6 +1,6 @@
 # Flight Tracker — Plan & Roadmap
 
-Private tool for Ala (later maybe a few friends). Not public, not commercial, no affiliate programs.
+Private tool for Ala (later maybe a few friends). Not commercial, no affiliate programs. Only the code is public.
 Built with Claude Code. Hosting: Vercel Hobby (web) + GitHub Actions (fetcher) + free Postgres.
 
 ---
@@ -36,13 +36,14 @@ Built with Claude Code. Hosting: Vercel Hobby (web) + GitHub Actions (fetcher) +
 | Topic | Decision |
 |---|---|
 | Fetch risk | Ala accepts the ToS risk of reading airline/aggregator endpoints. Keep request volume low and polite. |
-| Scheduler | GitHub Actions, **private** repo (2,000 free min/month) |
+| Scheduler | GitHub Actions, **public** repo (unlimited minutes), hourly; plus a Docker worker on Ala's private laptop. *(Changed by Ala on 2026-11-30, was: private repo, 4× a day)* |
 | Web hosting | Vercel Hobby, Next.js (same as PlanAla) |
 | Baggage | Track the **raw cheapest fare**. Show bag policy as a label only (e.g. "personal item only"). |
 | Stops | Tunisia: **direct only**. Explore: stops allowed, long stopovers OK. |
 | Tunisian airports | TUN, NBE, MIR only |
 | Alerts | Telegram bot (free) |
-| Partnerships | **No affiliate/partner programs.** Kiwi Tequila is **not available**: Ala applied before and got no answer. Don't plan around it. |
+| Partnerships | **No affiliate/partner programs.** Kiwi Tequila is **not available**: Ala applied before and got no answer. Don't plan around it. The public GraphQL endpoint kiwi.com's own website uses is allowed (Ala, 2026-11-30). |
+| Bot protection | **No workarounds**: no stealth or headless-browser tricks, no captcha solving, no proxy or IP rotation, no faked identities. A site that blocks plain requests is not used (Ala, 2026-11-30). |
 | Explore sorting & price | Always sort **cheapest first**. Default max **€120 per trip (return)**, configurable per watch, can go much lower (e.g. €50). |
 | Work end & half days | Normal finish **16:00**. Sometimes Ala can work a **half day**, which counts as 0.5 vacation day. |
 | Alerts timing | **Instant** Telegram message per deal (deduped). No daily digest. |
@@ -80,9 +81,9 @@ Known dead ends (don't spend time here):
 ## 4. Architecture
 
 ```
-GitHub Actions (cron, private repo)
-  └─ fetcher/ (Python 3.12)
-       ├─ sources/: ryanair, wizz, google_flights, easyjet?   (one adapter each)
+GitHub Actions (hourly, public repo)  +  laptop worker (Docker, evenings)
+  └─ fetcher/ (Python 3.12): both share one task queue in Postgres (leases, one lock per source)
+       ├─ sources/: kiwi, google_flights, tunisair, volotea, ryanair, wizz   (one adapter each)
        ├─ writes one-way fares → Postgres (change-only history)
        ├─ trip engine: builds round trips from one-way legs (SQL + Python)
        └─ alerts → Telegram Bot API
@@ -130,7 +131,7 @@ Vercel (Next.js, App Router, Tailwind)
   - otherwise → 1
 - `max_vacation_days` accepts halves (0, 0.5, 1, 1.5 …). The UI shows vacation cost per trip, e.g. "0.5 day".
 
-**Departure-time defaults per origin.** Ala's normal finish is 16:00; a half day ends ~12:00. Travel times are estimates; keep them editable in the UI.
+**Departure-time defaults per origin.** A normal day ends at 16:00, a half day at ~12:00. Travel times are estimates; keep them editable in the UI.
 
 | Origin | `after_work_dep` (earliest flight after a full day) | `half_day_dep` (earliest flight after a half day) |
 |---|---|---|
@@ -164,11 +165,11 @@ Alerts are sent **instantly** at the end of each fetch run (no digest).
 ## 7. Fetch strategy & budget
 
 **Pacing**
-- Run 4× per day (e.g. 05:17, 11:17, 17:17, 23:17 Europe/Berlin; jittered minutes). GitHub cron can be delayed, which is fine.
-- Budget: ≤ 12 min per run → ~1,440 min/month (limit 2,000). Log the real duration in `runs`.
+- Run every hour at :17 (4× a day while the repo is private). GitHub cron can be delayed, which is fine. Job limit 12 min.
+- Actions minutes are unlimited on a public repo. The limit is now Neon: 100 CU-hours/month. Health shows the estimate, runs stop at 90%.
 
 **Tiered freshness**
-- Next 60 days: every run.
+- Next 60 days: every ~4.5 h.
 - 61–180 days: once a day.
 - 181–400 days: every 3 days, rotating slices.
 
@@ -177,6 +178,7 @@ Alerts are sent **instantly** at the end of each fetch run (no digest).
 - Stop a source for the rest of the run after N consecutive errors.
 
 **Source priority**
+- Kiwi first (all Tunisia routes in few requests, Explore including stops), then Google, Tunisair, Volotea, Ryanair, Wizz. Tunisia tasks first in each.
 - Ryanair and Wizz: use their own calendar endpoints. One call covers a month.
 - Google Flights (`fast-flights`): only for route/date pairs known to have service, mostly easyJet, Tunisair, Nouvelair, Vueling, Volotea.
 
@@ -250,17 +252,31 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
   - Filters: country/region, max price, pattern, max vacation days.
 
 ### ☑ Phase 5: Explore mode, with stops
-- No Kiwi API (not available). Two sources:
+- No Kiwi partner API. Three sources (3 added in Phase 7):
   1. **Self-transfer combos** from the stored one-way data: origin→hub direct + hub→destination direct (same on the way back).
      - Minimum connection 3h on the same day. A stopover of up to 48h is allowed as a setting (Ala is fine staying in the hub country).
      - Show a clear "self-transfer, separate tickets, no protection if delayed" warning on these trips.
      - Hubs to seed: STN, BGY, BCN, BUD, PMI, plus whatever Phase 4 shows as cheap.
+  3. **Kiwi.com** connecting itineraries, also as "anywhere" search.
   2. **Google Flights** connecting itineraries for a short list of destinations Ala marks as interesting. This uses more requests, so keep the list small.
 
 ### ☑ Phase 6: Polish
 - Friends: `users` + per-user watches + their own Telegram chat ID. Still password- or invite-only.
 - Source health alerts (Telegram message if a source fails 3 runs in a row).
 - PWA install. Monthly cleanup job for old `fare_history` once DB size passes 70%.
+
+### ☑ Phase 7: More capacity and sources (2026-11-30)
+
+| Part | State |
+|---|---|
+| Public repo: secret scan, log redaction, no town names | ☑ scanned; ☐ Ala decides about the commit e-mail in the history, then switches the repo to public |
+| Hourly fetching, keepalive | ☑ workflows pass actionlint; ☐ first scheduled runs on GitHub |
+| Neon guard | ☑ tested against Postgres; ☐ compare the estimate with Neon's own number after a week |
+| Laptop worker (Docker) | ☑ end to end in a container against local Postgres with fixtures; ☐ on the private laptop |
+| Kiwi.com | ☑ adapter; 🌐 probed live with a few requests; ☐ from GitHub and over days |
+| Volotea, Tunisair | ☑ adapters; 🌐 probed live; ☐ over days |
+| Transavia, Eurowings, Norwegian, easyJet, Nouvelair, Vueling | not used, see `docs/sources.md` |
+| Merged fares (same flight = one fare) | ☑ tested |
 
 ---
 
@@ -280,7 +296,7 @@ STOP and ask Ala before:
 - spending any money (proxies, Apify, SerpApi, Vercel Pro, GitHub minutes over the free quota);
 - signing up for any partner/affiliate program;
 - changing anything in §2 Decisions;
-- raising request volume if projected Actions use exceeds ~1,600 min/month;
+- raising request volume if projected Actions use exceeds ~1,600 min/month (private repo), or the Neon estimate 90%;
 - deleting stored price history.
 
 Otherwise:

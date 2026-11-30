@@ -2,12 +2,11 @@ name: fetch
 
 on:
   schedule:
-    # GitHub cron is UTC: 04:17, 10:23, 16:13, 22:27 = 05:17, 11:23, 17:13, 23:27 in Berlin (winter), one hour later in summer.
-    # Odd minutes on purpose: the full hour is crowded and runs get delayed or dropped.
-    - cron: "17 4 * * *"
-    - cron: "23 10 * * *"
-    - cron: "13 16 * * *"
-    - cron: "27 22 * * *"
+    # Every hour at :17 (an odd minute: the full hour is crowded and runs get delayed or dropped).
+    # Two lines, because a PRIVATE repo only has 2,000 free minutes: there the job below skips the
+    # second line, which leaves 4 runs a day. On a public repo both lines run.
+    - cron: "17 4,10,16,22 * * *"
+    - cron: "17 0-3,5-9,11-15,17-21,23 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -26,6 +25,7 @@ concurrency:
 
 jobs:
   fetch:
+    if: ${{ github.event.schedule != '17 0-3,5-9,11-15,17-21,23 * * *' || !github.event.repository.private }}
     runs-on: ubuntu-latest
     timeout-minutes: 12
     defaults:
@@ -45,6 +45,10 @@ jobs:
           cache: pip
           cache-dependency-path: fetcher/pyproject.toml
       - run: pip install -q .
+      - name: Apply new migrations
+        env:
+          PYTHONPATH: src
+        run: python -m flight_tracker migrate --no-seed
       - name: Run
         env:
           PYTHONPATH: src

@@ -2,6 +2,7 @@ import "server-only";
 import { cache } from "react";
 import { sql } from "./db";
 import type { Filters } from "./filters";
+import { mergeSeries, type Point, type Series } from "./history";
 import type { Airport, Fare, Trip, Watch } from "./types";
 
 const watchColumns = () => sql()`
@@ -96,8 +97,11 @@ export async function getFares(ids: number[]): Promise<Record<number, Fare>> {
   if (!ids.length) return {};
   const rows = await sql()<Fare[]>`
     SELECT id::int, origin, dest, dep_date::text, dep_time::text, dep_not_before::text, arr_date::text, arr_time::text,
-           arr_estimated, carrier, flight_no, stops, via, price_eur::float8 AS price, bag_label, source, booking_url, last_seen
-    FROM fares WHERE id = ANY(${[...new Set(ids)]}::bigint[])`;
+           arr_estimated, carrier, flight_no, stops, via, separate_tickets, price_eur::float8 AS price, bag_label, source, booking_url, last_seen,
+           (SELECT COALESCE(jsonb_agg(jsonb_build_object('source', s.source, 'price', s.price) ORDER BY s.price, s.source), '[]')
+            FROM (SELECT g.source, min(g.price_eur)::float8 AS price FROM fares g
+                  WHERE g.active AND (g.id = f.id OR g.group_id = f.group_id) GROUP BY g.source) s) AS sources
+    FROM fares f WHERE id = ANY(${[...new Set(ids)]}::bigint[])`;
   return Object.fromEntries(rows.map((r) => [r.id, r]));
 }
 
@@ -107,13 +111,18 @@ export async function getTripVariants(userId: number, watchId: number, key: stri
     WHERE w.owner = ${userId} AND t.watch_id = ${watchId} AND t.trip_key = ${key} ORDER BY t.total_eur`;
 }
 
-export async function getHistory(ids: number[]): Promise<Record<number, { t: number; price: number }[]>> {
+/** Price history of the flight behind each fare: the cheapest of all sources at any moment. */
+export async function getHistory(ids: number[]): Promise<Record<number, Point[]>> {
   const rows = await sql()`
-    SELECT fare_id::int AS id, seen_at, price_eur::float8 AS price FROM fare_history
-    WHERE fare_id = ANY(${ids}::bigint[]) ORDER BY seen_at`;
-  const out: Record<number, { t: number; price: number }[]> = {};
-  for (const r of rows) (out[r.id] ??= []).push({ t: new Date(r.seen_at).getTime(), price: r.price });
-  return out;
+    SELECT f.id::int AS asked, x.id::int AS id, x.active, x.last_seen, h.seen_at, h.price_eur::float8 AS price
+    FROM fares f JOIN fares x ON x.id = f.id OR x.group_id = f.group_id JOIN fare_history h ON h.fare_id = x.id
+    WHERE f.id = ANY(${ids}::bigint[]) ORDER BY h.seen_at`;
+  const series: Record<number, Record<number, Series>> = {};
+  for (const r of rows) {
+    const s = ((series[r.asked] ??= {})[r.id] ??= { points: [], end: r.active ? null : new Date(r.last_seen).getTime() });
+    s.points.push({ t: new Date(r.seen_at).getTime(), price: r.price });
+  }
+  return Object.fromEntries(Object.entries(series).map(([asked, parts]) => [asked, mergeSeries(Object.values(parts))]));
 }
 
 export async function getAlertsFor(watchId: number, key: string): Promise<{ reason: string; price: number; sent_at: Date }[]> {
@@ -135,13 +144,13 @@ export async function getAppSettings(): Promise<Record<string, unknown>> {
 export type Run = {
   id: number; run_group: string; kind: string; trigger: string; source: string; started_at: Date; finished_at: Date | null;
   status: string; requests: number; errors: number; tasks_done: number; tasks_due: number; fares_seen: number;
-  fares_changed: number; alerts: number; notes: string;
+  fares_changed: number; alerts: number; notes: string; worker: string;
 };
 
 export async function getRuns(groups: number): Promise<Run[]> {
   return sql()<Run[]>`
     SELECT id::int, run_group::text, kind, trigger, source, started_at, finished_at, status, requests, errors, tasks_done, tasks_due,
-           fares_seen, fares_changed, alerts, notes
+           fares_seen, fares_changed, alerts, notes, worker
     FROM runs WHERE run_group IN (SELECT run_group FROM runs WHERE source = 'total' ORDER BY started_at DESC LIMIT ${groups})
     ORDER BY started_at DESC, id`;
 }
@@ -153,7 +162,19 @@ export async function getMonthRuns(): Promise<{ startedAt: Date; finishedAt: Dat
 }
 
 export async function getSourceHealth(): Promise<{ source: string; fail_streak: number; last_ok_at: Date | null; last_error: string }[]> {
-  return sql()`SELECT source, fail_streak, last_ok_at, last_error FROM source_health ORDER BY source`;
+  return sql()`SELECT source, fail_streak, last_ok_at, last_error FROM source_health WHERE source <> 'neon' ORDER BY source`;
+}
+
+export type WorkerRow = { name: string; kind: string; sources: string[]; interval_min: number | null; last_seen: Date; last_run: Date | null; last_status: string };
+
+export async function getWorkers(): Promise<WorkerRow[]> {
+  return sql()<WorkerRow[]>`SELECT name, kind, sources, interval_min, last_seen, last_run, last_status FROM workers WHERE kind <> 'local' ORDER BY kind, name`;
+}
+
+/** Same SQL function the fetcher's guard uses (db/migrations/002). */
+export async function getNeonEstimate(cu: number, idleMinutes: number, otherHours: number): Promise<{ used: number; projected: number }> {
+  const [row] = await sql()`SELECT used::float8, projected::float8 FROM neon_estimate(now(), ${cu}::numeric, ${idleMinutes}::int, ${otherHours}::numeric)`;
+  return { used: row.used ?? 0, projected: row.projected ?? 0 };
 }
 
 export async function getDbStats(): Promise<{ mb: number; fares: number; history: number; routes: number; activeRoutes: number }> {

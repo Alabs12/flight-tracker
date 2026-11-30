@@ -79,7 +79,11 @@ export function SettingsForm({ values }: { values: Record<string, unknown> }) {
             {g.items.map((def) => (
               <label key={def.key} className={def.type === "json" ? "sm:col-span-2" : ""}>
                 <span className="label">{def.label}</span>
+                {def.type === "switch" ? (
+                  <select className="field" name={def.key} defaultValue={show(def, values[def.key])}><option value="true">on</option><option value="false">off</option></select>
+                ) : (
                 <input className={`field ${def.type === "json" ? "font-mono !text-sm" : ""}`} type={def.type === "time" ? "time" : "text"} inputMode={def.type === "number" ? "decimal" : undefined} name={def.key} defaultValue={show(def, values[def.key])} />
+                )}
                 {def.help && <span className="mt-1 block text-xs text-muted">{def.help}</span>}
               </label>
             ))}

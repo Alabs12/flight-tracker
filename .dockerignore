@@ -1,0 +1,9 @@
+# Everything out, only what the worker image needs in: no secrets can slip into an image.
+*
+!fetcher
+fetcher/*
+!fetcher/pyproject.toml
+!fetcher/src
+**/__pycache__
+**/*.egg-info
+**/.env*

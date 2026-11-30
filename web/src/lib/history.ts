@@ -1,5 +1,19 @@
 export type Point = { t: number; price: number };
 
+export type Series = { points: Point[]; end: number | null };
+
+/** One flight, several sources: the cheapest price that was offered at each moment. `end` = no longer offered. */
+export function mergeSeries(parts: Series[]): Point[] {
+  if (parts.length === 1) return parts[0].points;
+  const moments = [...new Set(parts.flatMap((p) => [...p.points.map((x) => x.t), ...(p.end === null ? [] : [p.end])]))].sort((a, b) => a - b);
+  const out: Point[] = [];
+  for (const t of moments) {
+    const prices = parts.flatMap((p) => (p.end === null || t < p.end ? (p.points.findLast((x) => x.t <= t)?.price ?? []) : []));
+    if (prices.length && out.at(-1)?.price !== Math.min(...prices)) out.push({ t, price: Math.min(...prices) });
+  }
+  return out.length ? out : parts.flatMap((p) => p.points).sort((a, b) => a.t - b.t);
+}
+
 /** Adds up the step functions of all legs. The trip exists from the moment every leg has a price. */
 export function combine(legs: Point[][]): Point[] {
   if (!legs.length || legs.some((l) => !l.length)) return [];

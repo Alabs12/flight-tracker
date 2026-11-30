@@ -1,8 +1,8 @@
 import { requireUser } from "@/lib/auth";
-import { ago, stamp } from "@/lib/format";
+import { ago, sourceName, stamp } from "@/lib/format";
 import { monthEstimate } from "@/lib/minutes";
-import { getAppSettings, getDbStats, getMonthRuns, getRuns, getSourceHealth, type Run } from "@/lib/queries";
-import { settingNumber } from "@/lib/settings";
+import { getAppSettings, getDbStats, getMonthRuns, getNeonEstimate, getRuns, getSourceHealth, getWorkers, type Run, type WorkerRow } from "@/lib/queries";
+import { settingNumber, settingOn } from "@/lib/settings";
 
 export const metadata = { title: "Health" };
 
@@ -16,26 +16,70 @@ function Status({ value }: { value: string }) {
 const seconds = (r: Run) => (r.finished_at ? Math.round((r.finished_at.getTime() - r.started_at.getTime()) / 1000) : null);
 const length = (s: number | null) => (s === null ? "" : s < 90 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`);
 
+/** Workers report at the start and end of a run only, so "on" allows one interval plus a run. GitHub may be late. */
+const isOnline = (w: WorkerRow, now: number) => now - new Date(w.last_seen).getTime() < ((w.interval_min ?? 120) + 20) * 60_000;
+
 export default async function HealthPage() {
   await requireUser();
-  const [runs, month, health, stats, settings] = await Promise.all([getRuns(15), getMonthRuns(), getSourceHealth(), getDbStats(), getAppSettings()]);
+  const settings = await getAppSettings();
+  const cu = settingNumber(settings, "neon_compute_cu");
+  const [runs, month, health, stats, workers, neon] = await Promise.all([
+    getRuns(15), getMonthRuns(), getSourceHealth(), getDbStats(), getWorkers(),
+    getNeonEstimate(cu, settingNumber(settings, "neon_idle_minutes"), settingNumber(settings, "neon_other_hours_day")),
+  ]);
+  const cuLimit = settingNumber(settings, "neon_cu_hours");
+  const neonPct = cuLimit > 0 ? Math.round((100 * neon.projected) / cuLimit) : 0;
+  const neonSkips = settingOn(settings, "neon_guard") && neonPct >= settingNumber(settings, "neon_skip_pct");
   const overhead = settingNumber(settings, "run_overhead_seconds");
   const limit = settingNumber(settings, "actions_minutes_limit");
   const warn = settingNumber(settings, "actions_minutes_warn");
   const minutes = monthEstimate(month, overhead, new Date());
   const dbLimit = settingNumber(settings, "db_limit_mb");
   const dbPct = Math.round((100 * stats.mb) / dbLimit);
+  const now = new Date().getTime();
   const groups = Map.groupBy(runs, (r) => r.run_group);
 
   return (
     <div className="space-y-6">
       <h1 className="text-xl font-semibold">Health</h1>
 
-      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Tile label="Actions minutes this month" value={`${minutes.used}`} note={`about ${minutes.projected} projected, ${limit} free`} warn={minutes.projected > warn ? `Projected above ${warn}: lower the budget in Settings` : undefined} />
+      <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+        {limit > 0 ? (
+          <Tile label="Actions minutes this month" value={`${minutes.used}`} note={`about ${minutes.projected} projected, ${limit} free`} warn={minutes.projected > warn ? `Projected above ${warn}: lower the budget in Settings` : undefined} />
+        ) : (
+          <Tile label="Actions minutes this month" value={`${minutes.used}`} note="unlimited (public repo)" />
+        )}
+        {cuLimit > 0 && (
+          <Tile
+            label="Neon compute this month"
+            value={`${neon.used.toFixed(0)} CU-h`}
+            note={`estimate, about ${neon.projected.toFixed(0)} projected of ${cuLimit} (${neonPct}%)`}
+            warn={neonSkips ? "Fetch runs are skipped until the estimate falls" : neonPct >= settingNumber(settings, "neon_warn_pct") ? "Lower the fetch time per run or the worker's frequency" : undefined}
+          />
+        )}
         <Tile label="Database" value={`${stats.mb.toFixed(0)} MB`} note={`${dbPct}% of ${dbLimit} MB`} warn={dbPct >= settingNumber(settings, "db_warn_pct") ? "Run the cleanup workflow" : undefined} />
         <Tile label="Current fares" value={stats.fares.toLocaleString("en")} note={`${stats.history.toLocaleString("en")} price changes stored`} />
         <Tile label="Active routes" value={String(stats.activeRoutes)} note={`${stats.routes} known`} />
+      </section>
+
+      <section className="card p-4">
+        <h2 className="mb-2 font-semibold">Workers</h2>
+        {workers.length === 0 ? (
+          <p className="text-muted">No run yet.</p>
+        ) : (
+          <ul className="divide-y divide-line">
+            {workers.map((w) => (
+              <li key={w.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                <span className="font-medium">{w.name}</span>
+                <span className={`tag ${isOnline(w, now) ? "!text-good" : ""}`}>{isOnline(w, now) ? "✓ on" : "– off"}</span>
+                <span className="text-sm text-muted">
+                  seen {ago(w.last_seen)}{w.last_run && `, last run ${ago(w.last_run)} (${w.last_status})`}, {w.interval_min ? `every ${w.interval_min} min` : "started by GitHub"}
+                </span>
+                <span className="text-sm text-muted">{w.sources.map(sourceName).join(", ")}</span>
+              </li>
+            ))}
+          </ul>
+        )}
       </section>
 
       <section className="card p-4">
@@ -47,7 +91,7 @@ export default async function HealthPage() {
             {health.map((h) => (
               <li key={h.source} className="py-2">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium">{h.source}</span>
+                  <span className="font-medium">{sourceName(h.source)}</span>
                   <Status value={h.fail_streak === 0 ? "ok" : "failed"} />
                   <span className="text-sm text-muted">{h.last_ok_at ? `last success ${ago(h.last_ok_at)}` : "never succeeded"}{h.fail_streak > 0 && `, ${h.fail_streak} failed runs in a row`}</span>
                 </div>
@@ -71,7 +115,7 @@ export default async function HealthPage() {
                 <summary className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   <span className="font-medium">{stamp(total.started_at)}</span>
                   <Status value={total.status} />
-                  <span className="text-sm text-muted">{total.kind === "recompute" ? "recompute" : `${total.requests} requests, ${total.fares_changed} price changes`}, {total.alerts} messages, {length(seconds(total))}, {total.trigger}</span>
+                  <span className="text-sm text-muted">{total.kind === "recompute" ? "recompute" : `${total.requests} requests, ${total.fares_changed} price changes`}, {total.alerts} messages, {length(seconds(total))}, {total.trigger === "worker" ? total.worker : total.trigger}</span>
                 </summary>
                 {total.notes && <p className="mt-2 text-sm">{total.notes}</p>}
                 {parts.length > 0 && (

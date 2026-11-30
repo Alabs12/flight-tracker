@@ -101,3 +101,10 @@ CREATE FUNCTION neon_estimate(at timestamptz, cu numeric, idle_minutes int, othe
            round(((month_h + other_hours_day * days_gone + (per_day + other_hours_day) * days_left) * cu)::numeric, 1)
     FROM hours
 $$;
+
+-- ---------------------------------------------------------------------------------------------------
+-- Tunisair's own calendar. Candidates until it shows a price.
+INSERT INTO routes (origin,dest,source,carrier,scope,status)
+SELECT o, d, 'tunisair', 'TU', 'tunisia', 'candidate'
+FROM (VALUES ('SXB','TUN'),('TUN','SXB'),('FRA','TUN'),('TUN','FRA'),('ZRH','TUN'),('TUN','ZRH')) v(o, d)
+ON CONFLICT (origin, dest, source) DO NOTHING;

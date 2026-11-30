@@ -1,0 +1,30 @@
+name: keepalive
+
+# GitHub disables scheduled workflows of a public repo after 60 days without repo activity. Twice a month
+# this enables them again through the API. No commits, no third-party action.
+# A workflow you disabled by hand (Actions, "Disable workflow") is left alone.
+on:
+  schedule:
+    - cron: "37 5 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Enable the scheduled workflows
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for workflow in fetch.yml cleanup.yml keepalive.yml; do
+            state=$(gh api "repos/$GH_REPO/actions/workflows/$workflow" --jq .state)
+            echo "$workflow: $state"
+            if [ "$state" != "disabled_manually" ]; then
+              gh workflow enable "$workflow"
+            fi
+          done
