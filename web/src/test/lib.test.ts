@@ -2,7 +2,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { cleanUrl } from "@/lib/db";
 import { addDays, monthGrids, todayBerlin, weekday, weekendOf } from "@/lib/dates";
 import { parseFilters, withParams } from "@/lib/filters";
-import { euro, sourceList, vacation } from "@/lib/format";
+import { asOf, count, euro, euroShort, priceChange, sourceList, vacation } from "@/lib/format";
 import { combine, heatStep, mergeSeries } from "@/lib/history";
 import { billedMinutes, monthEstimate } from "@/lib/minutes";
 import { createToken, hashPassword, readToken, safeEqual, verifyPassword } from "@/lib/session";
@@ -65,7 +65,7 @@ describe("price history", () => {
     expect(mergeSeries([kiwi, google])).toEqual([{ t: 1, price: 47 }, { t: 2, price: 32 }, { t: 3, price: 30 }, { t: 4, price: 28 }, { t: 6, price: 30 }]);
     expect(mergeSeries([kiwi])).toBe(kiwi.points);
     expect(mergeSeries([{ points: [{ t: 5, price: 9 }], end: 5 }, { points: [{ t: 4, price: 8 }], end: 4 }])).toEqual([{ t: 4, price: 8 }, { t: 5, price: 9 }]);
-    expect(sourceList([{ source: "google", price: 32 }, { source: "kiwi", price: 47 }])).toBe("Google Flights €32, Kiwi.com €47");
+    expect(sourceList([{ source: "google", price: 32 }, { source: "kiwi", price: 47 }])).toBe("Google Flights 32,00\u00a0€, Kiwi.com 47,00\u00a0€");
     expect(sourceList([{ source: "wizz", price: 32 }])).toBe("Wizz Air");
   });
   it("ranks heat steps by price, cheapest strongest", () => {
@@ -165,7 +165,41 @@ describe("watch validation", () => {
 
 describe("format", () => {
   it("formats money and days", () => {
-    expect([euro(46.64), euro(120), euro(120.4), euro(47)]).toEqual(["€46.64", "€120", "€120", "€47"]);
     expect([vacation(0), vacation(0.5), vacation(1), vacation(1, true)]).toEqual(["0 days", "0.5 days", "1 day", "≤ 1 day"]);
+  });
+});
+
+describe("German prices", () => {
+  const plain = (text: string) => text.replaceAll("\u00a0", " ");
+  it("formats money", () => {
+    expect([1234.56, 41.98, 120, 0.5, 1_000_000].map((v) => plain(euro(v)))).toEqual(["1.234,56 €", "41,98 €", "120,00 €", "0,50 €", "1.000.000,00 €"]);
+    expect([64.4, 64.5, 1234.56].map((v) => plain(euroShort(v)))).toEqual(["64 €", "65 €", "1.235 €"]);
+    expect(euro(5)).toContain("\u00a0€"); // never breaks before the sign
+    expect(count(3641)).toBe("3.641");
+  });
+  it("describes a change", () => {
+    const change = (now: number, before: number) => {
+      const c = priceChange(now, before);
+      return c && [plain(c.text), c.tone];
+    };
+    expect(change(74, 86)).toEqual(["−12 € · −14 %", "good"]);
+    expect(change(86, 74)).toEqual(["+12 € · +16 %", "bad"]);
+    expect(change(99.6, 100)).toEqual(["−0,40 € · <1 %", "good"]);
+    expect(change(1300, 100)).toEqual(["+1.200 € · +1.200 %", "bad"]);
+    expect([change(50, 50), change(50.001, 50), change(50, 0)]).toEqual([null, null, null]);
+  });
+  it("tells when prices were checked", () => {
+    const now = new Date("2026-11-30T16:00:00Z");
+    expect(asOf("2026-11-30T14:08:00Z", now)).toBe("15:08");
+    expect(asOf("2026-11-29T14:08:00Z", now)).toBe("29 Nov, 15:08");
+    expect(asOf("2026-11-29T23:30:00Z", now)).toBe("00:30"); // already today in Berlin
+  });
+});
+
+describe("map filter", () => {
+  it("reads the chosen place and nothing else", () => {
+    expect(parseFilters({ place: "BCN" }).place).toBe("BCN");
+    expect([parseFilters({ place: "bcn' OR 1" }).place, parseFilters({}).place]).toEqual([null, null]);
+    expect(withParams({ place: "BCN", max: "80" }, { place: null })).toBe("?max=80");
   });
 });

@@ -8,7 +8,7 @@ export default async function LoginPage() {
   if (await currentUser()) redirect("/");
   return (
     <div className="mx-auto mt-[18vh] max-w-sm">
-      <h1 className="mb-4 text-xl font-semibold">Flight tracker</h1>
+      <h1 className="mb-6 text-2xl font-semibold tracking-tight">Flight tracker</h1>
       <LoginForm />
     </div>
   );

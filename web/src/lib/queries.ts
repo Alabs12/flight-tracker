@@ -34,13 +34,13 @@ export async function getOrigins(): Promise<{ iata: string; city: string; origin
 }
 
 /** Without an explicit max price the watch's own limits apply (also the stricter ones of "only if cheap"
- * origins), except for a chosen day: tapping a dear day in the heatmap must show its trips. */
+ * origins), except for a chosen day or map place: tapping a dear one must show its trips. */
 function priceCondition(f: Filters) {
   if (f.maxPrice !== null) return sql()`AND t.total_eur <= ${f.maxPrice}`;
-  return f.date ? sql()`` : sql()`AND t.total_eur <= t.max_allowed_eur`;
+  return f.date || f.place ? sql()`` : sql()`AND t.total_eur <= t.max_allowed_eur`;
 }
 
-function conditions(watchId: number, f: Filters, skip: { date?: boolean; price?: boolean } = {}) {
+function conditions(watchId: number, f: Filters, skip: { date?: boolean; price?: boolean; place?: boolean } = {}) {
   const s = sql();
   return s`
     t.watch_id = ${watchId} AND t.out_date >= (now() AT TIME ZONE 'Europe/Berlin')::date
@@ -51,6 +51,7 @@ function conditions(watchId: number, f: Filters, skip: { date?: boolean; price?:
     ${f.nightsMin !== null ? s`AND t.nights >= ${f.nightsMin}` : s``}
     ${f.nightsMax !== null ? s`AND t.nights <= ${f.nightsMax}` : s``}
     ${f.maxVacation !== null ? s`AND t.vacation_days <= ${f.maxVacation}` : s``}
+    ${f.place && !skip.place ? s`AND (t.dest_in = ${f.place} OR t.dest_out = ${f.place})` : s``}
     ${skip.price ? s`` : priceCondition(f)}
     ${f.stops === "direct" ? s`AND t.stops = 0` : s``}
     ${f.date && !skip.date ? s`AND t.out_date = ${f.date}` : s``}`;
@@ -77,11 +78,30 @@ export async function getHeatmap(watchId: number, f: Filters): Promise<{ date: s
     FROM trip_cache t WHERE ${conditions(watchId, f, { date: true, price: true })} GROUP BY 1 ORDER BY 1`;
 }
 
-/** Cheapest trip per destination, for the map. */
-export async function getDestinations(watchId: number, f: Filters): Promise<{ dest: string; price: number; n: number }[]> {
+/** The cheapest trip under the current filters, whatever it costs. */
+export async function getCheapest(watchId: number, f: Filters): Promise<Trip | null> {
+  const [trip] = await sql()<Trip[]>`
+    SELECT ${tripColumns()} FROM trip_cache t WHERE ${conditions(watchId, f, { price: true })} ORDER BY t.total_eur, t.vacation_days, t.out_date LIMIT 1`;
+  return trip ?? null;
+}
+
+/** Cheapest trip per destination, for the map: also those above the limit (grey), unless a max price is typed in. */
+export async function getDestinations(watchId: number, f: Filters): Promise<{ dest: string; price: number; max: number; n: number }[]> {
   return sql()`
-    SELECT t.dest_in AS dest, min(t.total_eur)::float8 AS price, count(*)::int AS n
-    FROM trip_cache t WHERE ${conditions(watchId, f)} GROUP BY 1 ORDER BY 2`;
+    SELECT DISTINCT ON (t.dest_in) t.dest_in AS dest, t.total_eur::float8 AS price, t.max_allowed_eur::float8 AS max,
+           (count(*) OVER (PARTITION BY t.dest_in))::int AS n
+    FROM trip_cache t WHERE ${conditions(watchId, f, { place: true, price: f.maxPrice === null })}
+    ORDER BY t.dest_in, t.total_eur`;
+}
+
+/** Cheapest trip and number of trips within the limit, per watch. */
+export async function getWatchBests(userId: number): Promise<Record<number, { price: number; max: number; n: number }>> {
+  const rows = await sql()`
+    SELECT DISTINCT ON (t.watch_id) t.watch_id AS id, t.total_eur::float8 AS price, t.max_allowed_eur::float8 AS max,
+           (count(*) FILTER (WHERE t.total_eur <= t.max_allowed_eur) OVER (PARTITION BY t.watch_id))::int AS n
+    FROM trip_cache t JOIN watches w ON w.id = t.watch_id
+    WHERE w.owner = ${userId} AND t.out_date >= (now() AT TIME ZONE 'Europe/Berlin')::date ORDER BY t.watch_id, t.total_eur`;
+  return Object.fromEntries(rows.map((r) => [r.id, { price: r.price, max: r.max, n: r.n }]));
 }
 
 export async function getTripOptions(watchId: number): Promise<{ patterns: string[]; countries: { code: string; name: string }[] }> {

@@ -44,7 +44,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 
 ## App and operations
 
-22. PlanAla's source was not available here, so the look is a neutral one of its own (tokens in `globals.css`), light and dark.
+22. *(replaced by 49)*
 23. Result lists show trips within your limits; a chosen heatmap day shows all its trips, the max price field overrides.
 24. **Friends** log in with their own password (no user name); the owner's is `APP_PASSWORD`. Settings are owner-only.
 25. **Cleanup never deletes by itself** (PLAN §10): it warns at 70%, deleting needs `confirm = DELETE`.
@@ -95,3 +95,15 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
     calendar and pages fail mostly). Every enabled source gets at least 45 s, also when one before it overran. With the defaults:
     Kiwi 165 s, Google and Ryanair 60 s, the others 45 s. With many sources a run may end up to 45 s over its budget.
 48. **Actions minutes:** a stored limit of 2000 is removed by migration 003; Health shows "unlimited".
+
+## Look and map (2026-11-30)
+
+49. **PlanAla look** after Ala's screenshot and rules (its source was not available): tokens in `globals.css`, Geist self-hosted through the `geist`
+    package, dark by default. The theme is a cookie, so the server already renders the right one.
+50. **Green and red:** cheaper, under max and "works" are green; dearer, above max and "failed" are red. The change on a row compares with
+    the price before its last change. Telegram messages keep their format.
+51. **Map:** MapLibre 6.17.0 (every version up to 6.4.0 has a critical XSS advisory) and OpenFreeMap, reduced to land, water, borders and names in the app's greys. It is
+    downloaded only when the map opens (about 1 MB). The browser then talks to tiles.openfreemap.org; nothing about the trips is sent.
+52. **Map filter** is its own address parameter (`place`), so it does not change the airport filter. Destinations above the limit are grey and
+    still tappable; a typed max price hides dearer ones. A cluster stands at its cheapest destination; tapping it zooms in.
+53. **No tiles** (style refused, tiles fail, 12 s without one, no WebGL): the simple map with a notice and "Try again".

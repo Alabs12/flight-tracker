@@ -1,3 +1,5 @@
+import type { Fare } from "./types";
+
 const DAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" });
 const DAY_YEAR = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 const MONTH = new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
@@ -8,7 +10,34 @@ export const day = (iso: string) => DAY.format(utc(iso));
 export const dayYear = (iso: string) => DAY_YEAR.format(utc(iso));
 export const monthName = (iso: string) => MONTH.format(utc(iso));
 export const stamp = (value: Date | string | number) => STAMP.format(new Date(value));
-export const euro = (value: number) => `€${value < 100 && value % 1 ? value.toFixed(2) : Math.round(value)}`;
+
+// German money: 1.234,56 € (the space is a no-break space)
+const EURO = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR" });
+const EURO_0 = new Intl.NumberFormat("de-DE", { style: "currency", currency: "EUR", maximumFractionDigits: 0 });
+const COUNT = new Intl.NumberFormat("de-DE");
+export const euro = (value: number) => EURO.format(value);
+/** Whole euros for pills, the calendar and small stats. */
+export const euroShort = (value: number) => EURO_0.format(value);
+export const count = (value: number) => COUNT.format(value);
+
+export type Change = { text: string; tone: "good" | "bad" };
+
+/** "−12 € · −14 %". Cheaper is good. */
+export function priceChange(now: number, before: number): Change | null {
+  const diff = Math.round((now - before) * 100) / 100;
+  if (!diff || before <= 0) return null;
+  const sign = diff < 0 ? "−" : "+";
+  const abs = Math.abs(diff);
+  const money = abs >= 1 ? euroShort(abs) : euro(abs);
+  const pct = (100 * abs) / before;
+  return { text: `${sign}${money} · ${pct < 1 ? "<1" : sign + count(Math.round(pct))}\u00a0%`, tone: diff < 0 ? "good" : "bad" };
+}
+
+const CLOCK = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin" });
+const BERLIN_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Berlin" });
+/** "15:08" today, "29 Nov, 15:08" otherwise. */
+export const asOf = (value: Date | string | number, now = new Date()) =>
+  BERLIN_DAY.format(new Date(value)) === BERLIN_DAY.format(now) ? CLOCK.format(new Date(value)) : stamp(value);
 export const clock = (value: string | null) => (value ? value.slice(0, 5) : "");
 
 export function vacation(days: number, estimated = false): string {
@@ -36,4 +65,10 @@ export const sourceName = (source: string) => SOURCE_NAMES[source] ?? source;
 /** "Google Flights €32, Kiwi.com €47" when several sources list the flight. */
 export function sourceList(sources: { source: string; price: number }[]): string {
   return sources.length > 1 ? sources.map((s) => `${sourceName(s.source)} ${euro(s.price)}`).join(", ") : sources.map((s) => sourceName(s.source)).join("");
+}
+
+export function legTime(f: Fare | undefined): string {
+  if (!f) return "";
+  if (f.dep_time) return `${clock(f.dep_time)}${f.arr_time ? `–${f.arr_estimated ? "~" : ""}${clock(f.arr_time)}` : ""}`;
+  return f.dep_not_before ? `after ${clock(f.dep_not_before)}` : "time on booking page";
 }

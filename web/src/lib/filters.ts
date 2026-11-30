@@ -14,6 +14,8 @@ export type Filters = {
   stops: "any" | "direct";
   group: boolean;
   view: "list" | "map";
+  /** Destination chosen on the map. */
+  place: string | null;
 };
 
 const list = (value: string | string[] | undefined, pattern: RegExp): string[] =>
@@ -42,6 +44,7 @@ export function parseFilters(search: Search): Filters {
     stops: search.stops === "direct" ? "direct" : "any",
     group: search.group === "1",
     view: search.view === "map" ? "map" : "list",
+    place: list(search.place, /^[A-Z]{3}$/)[0] ?? null,
   };
 }
 
@@ -55,4 +58,19 @@ export function withParams(search: Search, changes: Record<string, string | null
   for (const [key, value] of Object.entries(changes)) if (value !== null) params.set(key, value);
   const text = params.toString();
   return text ? `?${text}` : "?";
+}
+
+/** One line for the closed filter group. */
+export function filterSummary(f: Filters, watch: { max_price_eur: number }): string {
+  const parts = [
+    `max ${f.maxPrice ?? watch.max_price_eur} €`,
+    f.origins.join(" "),
+    f.dests.join(" "),
+    f.countries.join(" "),
+    f.patterns.join(", "),
+    f.nightsMin !== null || f.nightsMax !== null ? `${f.nightsMin ?? ""}–${f.nightsMax ?? ""} nights` : "",
+    f.maxVacation !== null ? `${f.maxVacation} days off` : "",
+    f.stops === "direct" ? "direct" : "",
+  ];
+  return parts.filter(Boolean).join(" · ");
 }

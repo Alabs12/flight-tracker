@@ -1,6 +1,6 @@
 // Makes the app installable and shows a friendly page when offline.
 // Pages are never cached: they are private and prices go stale.
-const CACHE = "ft-v1";
+const CACHE = "ft-v2";
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((c) => c.add("/offline.html")).then(() => self.skipWaiting()));

@@ -76,6 +76,8 @@ Without a field in the app (insert into `app_settings` by SQL if ever needed): `
 At the defaults Neon is awake about 14 minutes an hour: roughly 43 CU-hours a month at 0.25 CU, plus 8 for the app. The laptop adds little
 as long as its runs overlap the idle time.
 
+The theme (dark by default) is switched with the sun or moon icon and kept per browser.
+
 ## People (app → Settings)
 
 The owner logs in with `APP_PASSWORD`. Friends get a name, their own password and Telegram chat id, and see only their own watches.

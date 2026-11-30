@@ -1,72 +1,70 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { MonthGrid } from "@/lib/dates";
-import { day, euro, monthName } from "@/lib/format";
+import { day, euroShort, monthName } from "@/lib/format";
 import { heatStep } from "@/lib/history";
+import { Left, Right } from "./icons";
 
 export type HeatCell = { date: string; price: number; n: number };
 
-/** Cheapest trip per departure date. One hue; the stronger the colour, the cheaper. */
+/** Cheapest trip per departure date, one month per swipe. Lighter grey = cheaper, the cheapest fifth is green. */
 export function Heatmap({ months, cells, selected, hrefs }: { months: MonthGrid[]; cells: HeatCell[]; selected: string | null; hrefs: Record<string, string> }) {
   const [focus, setFocus] = useState<HeatCell | null>(null);
+  const track = useRef<HTMLDivElement>(null);
   const byDate = new Map(cells.map((c) => [c.date, c]));
   const sorted = cells.map((c) => c.price).sort((a, b) => a - b);
   const shown = focus ?? (selected ? byDate.get(selected) : undefined) ?? null;
   const filled = months.filter((m) => m.cells.some((d) => d && byDate.has(d)));
-  const [open, setOpen] = useState(false);
-  const visible = open ? filled : filled.slice(0, 6);
+  const step = (by: number) => track.current?.scrollBy({ left: by * track.current.clientWidth, behavior: "smooth" });
 
   if (!cells.length) return null;
   return (
-    <section className="card p-4" aria-label="Cheapest trip per departure date">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Cheapest trip by departure date</h2>
-        <div className="flex items-center gap-1.5 text-xs text-muted">
-          <span>{euro(sorted.at(-1)!)}</span>
-          {[0, 1, 2, 3, 4].map((i) => (
-            <span key={i} className="size-4 rounded-sm" style={{ background: `var(--heat-${i})` }} />
-          ))}
-          <span>{euro(sorted[0])} (cheapest)</span>
-        </div>
+    <section className="mt-9" aria-label="Cheapest trip per departure date">
+      <div className="mb-1 flex min-h-11 items-center justify-between">
+        <h2 className="section-label">Calendar</h2>
+        {filled.length > 1 && (
+          <span className="-mr-3 flex">
+            <button type="button" className="icon-btn" aria-label="Earlier month" onClick={() => step(-1)}><Left /></button>
+            <button type="button" className="icon-btn" aria-label="Later month" onClick={() => step(1)}><Right /></button>
+          </span>
+        )}
       </div>
-      <p className="mb-3 min-h-5 text-sm text-muted" aria-live="polite">
-        {shown ? `${day(shown.date)}: from ${euro(shown.price)}, ${shown.n} trip${shown.n === 1 ? "" : "s"}` : "Tap a day to see its trips."}
+      <p className="mb-2 min-h-5 text-[0.8125rem] text-muted" aria-live="polite">
+        {shown ? `${day(shown.date)}: from ${euroShort(shown.price)}, ${shown.n} trip${shown.n === 1 ? "" : "s"}` : "Tap a day to see its trips. Green is cheapest."}
       </p>
-      <div className="grid gap-x-6 gap-y-5 sm:grid-cols-2 lg:grid-cols-3">
-        {visible.map((m) => (
-          <div key={m.month}>
+      <div ref={track} className="flex snap-x snap-mandatory gap-4 overflow-x-auto [scrollbar-width:none]">
+        {filled.map((m) => (
+          <div key={m.month} className="w-full flex-none snap-start">
             <h3 className="mb-1.5 text-sm font-medium">{monthName(m.month)}</h3>
-            <div className="grid grid-cols-7 gap-0.5">
+            <div className="grid grid-cols-7 gap-1 pb-1">
               {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
-                <span key={i} className="text-center text-[11px] text-muted" aria-hidden>{d}</span>
+                <span key={i} className="text-center text-[0.6875rem] text-dim" aria-hidden>{d}</span>
               ))}
               {m.cells.map((d, i) => {
                 if (!d) return <span key={i} />;
                 const cell = byDate.get(d);
                 const number = Number(d.slice(8));
-                if (!cell)
-                  return (
-                    <span key={d} className="flex h-11 flex-col items-center justify-center rounded text-[11px] text-muted/60">{number}</span>
-                  );
-                const step = heatStep(cell.price, sorted);
+                if (!cell) return <span key={d} className="flex h-11 items-center justify-center text-[0.6875rem] text-dim opacity-60">{number}</span>;
+                const heat = heatStep(cell.price, sorted);
                 return (
                   <Link
                     key={d}
                     href={hrefs[d]}
                     scroll={false}
                     prefetch={false}
-                    aria-label={`${day(d)}, from ${euro(cell.price)}`}
+                    aria-label={`${day(d)}, from ${euroShort(cell.price)}`}
                     aria-current={d === selected ? "date" : undefined}
+                    data-heat={heat}
                     onMouseEnter={() => setFocus(cell)}
                     onMouseLeave={() => setFocus(null)}
                     onFocus={() => setFocus(cell)}
                     onBlur={() => setFocus(null)}
-                    className={`flex h-11 flex-col items-center justify-center rounded leading-tight ${d === selected ? "ring-2 ring-ink ring-offset-1 ring-offset-surface" : ""}`}
-                    style={{ background: `var(--heat-${step})`, color: `var(--heat-ink-${step})` }}
+                    className={`flex h-11 flex-col items-center justify-center rounded-lg leading-tight ${heat === 4 ? "text-good" : "text-ink"} ${d === selected ? "outline-2 -outline-offset-2 outline-ink" : ""}`}
+                    style={{ background: heat === 4 ? "var(--good-soft)" : `var(--heat-${heat})` }}
                   >
-                    <span className="text-[10px] opacity-80">{number}</span>
+                    <span className={`text-[0.625rem] ${heat === 4 ? "" : "text-muted"}`}>{number}</span>
                     <span className="text-xs font-semibold">{Math.round(cell.price)}</span>
                   </Link>
                 );
@@ -75,9 +73,6 @@ export function Heatmap({ months, cells, selected, hrefs }: { months: MonthGrid[
           </div>
         ))}
       </div>
-      {filled.length > 6 && (
-        <button className="btn mt-4" onClick={() => setOpen(!open)}>{open ? "Show fewer months" : `Show all ${filled.length} months`}</button>
-      )}
     </section>
   );
 }

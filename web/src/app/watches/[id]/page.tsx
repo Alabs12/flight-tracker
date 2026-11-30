@@ -26,13 +26,13 @@ export default async function WatchPage({ params, searchParams }: { params: Prom
     initial = rest;
   }
   return (
-    <div className="space-y-4">
-      <Link className="text-sm text-muted underline" href="/watches">All watches</Link>
+    <div className="pt-2">
+      <Link className="link" href="/watches">All watches</Link>
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-xl font-semibold">{watchId ? initial.name : `New ${initial.mode === "tunisia" ? "Tunisia" : "Explore"} watch`}</h1>
-        {watchId && <RefreshButton mode="recompute" label="Recompute results" />}
+        <h1 className="text-2xl font-semibold tracking-tight">{watchId ? initial.name : `New ${initial.mode === "tunisia" ? "Tunisia" : "Explore"} watch`}</h1>
+        {watchId && <RefreshButton mode="recompute">Recompute</RefreshButton>}
       </div>
-      {search.saved && <p role="status" className="rounded-lg bg-accent-soft px-3 py-2 text-sm">Created. Prices for new routes appear over the next runs.</p>}
+      {search.saved && <p role="status" className="mt-2 text-sm text-good">Created. Prices for new routes appear over the next runs.</p>}
       <WatchEditor id={watchId} initial={initial} origins={origins} />
     </div>
   );

@@ -3,44 +3,40 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { logout } from "@/lib/actions";
-import { RefreshButton } from "./refresh-button";
+import { Gear, Leave } from "./icons";
+import { ThemeToggle } from "./theme-toggle";
 
-export function Nav({ isOwner }: { isOwner: boolean }) {
+const TABS = [["/tunisia", "Tunisia"], ["/explore", "Explore"], ["/watches", "Watches"], ["/health", "Health"]] as const;
+
+/** One pill track. At the top on wide screens, under the thumb on the phone. */
+export function Nav({ isOwner, theme }: { isOwner: boolean; theme: "dark" | "light" }) {
   const path = usePathname();
-  const is = (p: string) => path === p || path.startsWith(`${p}/`);
-  const link = (href: string, label: string) => (
-    <Link href={href} aria-current={is(href) ? "page" : undefined} className={`flex min-h-10 items-center rounded-lg px-2 text-sm ${is(href) ? "font-semibold text-ink" : "text-muted hover:text-ink"}`}>
-      {label}
-    </Link>
-  );
-  const mode = (href: string, label: string) => (
-    <Link
-      href={href}
-      aria-current={is(href) ? "page" : undefined}
-      className={`flex min-h-9 flex-1 items-center justify-center rounded-md px-4 text-sm font-medium sm:flex-none ${is(href) ? "bg-surface text-ink shadow-sm" : "text-muted hover:text-ink"}`}
-    >
-      {label}
-    </Link>
-  );
+  const is = (p: string) => path === p || path.startsWith(`${p}/`) || (p === "/watches" && path === "/trip");
   return (
-    <header className="sticky top-0 z-20 border-b border-line bg-page/95 pt-[env(safe-area-inset-top)] backdrop-blur">
-      <div className="mx-auto flex max-w-6xl flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2 sm:px-6">
-        <nav aria-label="Mode" className="flex w-full rounded-lg bg-sunken p-0.5 sm:w-auto">
-          {mode("/tunisia", "Tunisia")}
-          {mode("/explore", "Explore")}
-        </nav>
-        <nav aria-label="Pages" className="-ml-2 flex items-center sm:ml-auto">
-          {link("/watches", "Watches")}
-          {isOwner && link("/settings", "Settings")}
-          {link("/health", "Health")}
-        </nav>
-        <div className="ml-auto flex items-center gap-1 sm:ml-0">
-          <RefreshButton className="btn !min-h-9 text-sm" />
-          <form action={logout} className="hidden sm:block">
-            <button className="min-h-10 rounded-lg px-2 text-sm text-muted hover:text-ink">Log out</button>
-          </form>
-        </div>
+    <header className="pt-[env(safe-area-inset-top)]">
+      <div className="absolute right-[max(0.5rem,env(safe-area-inset-right))] top-[calc(0.5rem+env(safe-area-inset-top))] z-10 flex min-[860px]:right-4 min-[860px]:top-4">
+        <ThemeToggle initial={theme} />
+        {isOwner && <Link className={`icon-btn ${is("/settings") ? "!text-ink" : ""}`} href="/settings" aria-label="Settings" aria-current={is("/settings") ? "page" : undefined}><Gear /></Link>}
+        <form action={logout}><button className="icon-btn" aria-label="Log out"><Leave /></button></form>
       </div>
+      <nav
+        aria-label="Pages"
+        className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-page px-4 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 min-[860px]:static min-[860px]:border-0 min-[860px]:px-0 min-[860px]:pb-0 min-[860px]:pt-4"
+      >
+        <div className="mx-auto flex max-w-[33rem] rounded-full bg-surface p-1">
+          {TABS.map(([href, label]) => (
+            <Link
+              key={href}
+              href={href}
+              aria-current={is(href) ? "page" : undefined}
+              className={`flex min-h-11 flex-1 items-center justify-center rounded-full text-[0.8125rem] font-medium ${is(href) ? "bg-raised text-ink" : "text-muted hover:text-ink"}`}
+            >
+              {label}
+            </Link>
+          ))}
+        </div>
+      </nav>
+      <div className="h-11 min-[860px]:hidden" />
     </header>
   );
 }

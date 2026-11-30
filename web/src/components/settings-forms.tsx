@@ -14,26 +14,31 @@ export function OriginForms({ origins }: { origins: Origin[] }) {
   const [state, action, pending] = useActionState(saveOrigins, null);
   const [added, add, adding] = useActionState(addOrigin, null);
   return (
-    <div className="card p-4">
+    <>
       <form action={action}>
-        <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
+        <div className="group-list">
+          <div className="row !min-h-9 text-[0.8125rem] text-dim"><span>Airport</span><span className="grid grid-cols-2 gap-2 text-right"><span className="w-24">After work</span><span className="w-24">Half day</span></span></div>
           {origins.map((o) => (
-            <fieldset key={o.iata} className="grid grid-cols-[1fr_7rem_7rem] items-end gap-2">
+            <fieldset key={o.iata} className="row">
               <legend className="sr-only">{o.iata}</legend>
-              <span className="pb-2 text-sm"><span className="font-medium">{o.iata}</span> <span className="text-muted">{o.city}</span></span>
-              <label><span className="label">After work</span><input className="field" type="time" name={`after_${o.iata}`} defaultValue={o.after_work} required /></label>
-              <label><span className="label">Half day</span><input className="field" type="time" name={`half_${o.iata}`} defaultValue={o.half_day} required /></label>
+              <span className="min-w-0 truncate text-[0.9375rem]">{o.iata} <span className="text-muted">{o.city}</span></span>
+              <span className="grid flex-none grid-cols-2 gap-2">
+                <input aria-label={`${o.iata} after work`} className="input !w-24" type="time" name={`after_${o.iata}`} defaultValue={o.after_work} required />
+                <input aria-label={`${o.iata} half day`} className="input !w-24" type="time" name={`half_${o.iata}`} defaultValue={o.half_day} required />
+              </span>
             </fieldset>
           ))}
         </div>
         <div className="mt-4 flex items-center gap-3"><button className="btn btn-primary" disabled={pending}>Save times</button><Status state={state} /></div>
       </form>
-      <form action={add} className="mt-5 flex flex-wrap items-end gap-3 border-t border-line pt-4">
-        <label><span className="label">Add origin</span><input className="field !w-24" name="iata" maxLength={3} placeholder="MUC" autoCapitalize="characters" required /></label>
-        <label><span className="label">Group</span><select className="field" name="group" defaultValue="only_if_cheap"><option value="core">core</option><option value="only_if_cheap">only if cheap</option></select></label>
-        <button className="btn" disabled={adding}>Add</button><Status state={added} />
+      <form action={add} className="mt-6">
+        <div className="group-list">
+          <label className="row"><span className="row-label">Add origin</span><input className="input" name="iata" maxLength={3} placeholder="MUC" autoCapitalize="characters" required /></label>
+          <label className="row"><span className="row-label">Group</span><select className="input" name="group" defaultValue="only_if_cheap"><option value="core">core</option><option value="only_if_cheap">only if cheap</option></select></label>
+        </div>
+        <div className="mt-4 flex items-center gap-3"><button className="btn" disabled={adding}>Add</button><Status state={added} /></div>
       </form>
-    </div>
+    </>
   );
 }
 
@@ -42,17 +47,17 @@ type Person = { id: number; name: string; chat: string | null; isOwner: boolean;
 export function UserForm({ user }: { user: Person | null }) {
   const [state, action, pending] = useActionState(saveUser, null);
   return (
-    <form action={action} className={user ? "card p-4" : ""}>
+    <form action={action}>
       <input type="hidden" name="id" value={user?.id ?? ""} />
-      <div className="grid gap-3 sm:grid-cols-3">
-        <label><span className="label">Name{user?.isOwner && " (owner)"}</span><input className="field" name="name" defaultValue={user?.name ?? ""} required maxLength={40} /></label>
-        <label><span className="label">Telegram chat id</span><input className="field" name="chat" inputMode="numeric" defaultValue={user?.chat ?? ""} /></label>
+      <div className="group-list">
+        <label className="row"><span className="row-label">Name{user?.isOwner && " (owner)"}</span><input className="input" name="name" defaultValue={user?.name ?? ""} required maxLength={40} /></label>
+        <label className="row"><span className="row-label">Telegram chat id</span><input className="input" name="chat" inputMode="numeric" defaultValue={user?.chat ?? ""} /></label>
         {!user?.isOwner && (
-          <label><span className="label">{user?.hasPassword ? "New password (empty = keep)" : "Password"}</span><input className="field" type="password" name="password" autoComplete="new-password" minLength={10} /></label>
+          <label className="row"><span className="row-label">{user?.hasPassword ? "New password" : "Password"}</span><input className="input" type="password" name="password" autoComplete="new-password" minLength={10} placeholder={user?.hasPassword ? "keep" : "10 characters"} /></label>
         )}
+        {user && !user.isOwner && <label className="row cursor-pointer"><span className="row-label">Active</span><input type="checkbox" role="switch" className="switch" name="active" defaultChecked={user.active} /></label>}
       </div>
-      <div className="mt-3 flex flex-wrap items-center gap-3">
-        {user && !user.isOwner && <label className="chip"><input type="checkbox" name="active" defaultChecked={user.active} />Active</label>}
+      <div className="mt-4 flex flex-wrap items-center gap-3">
         <button className="btn" disabled={pending}>{user ? "Save" : "Add friend"}</button>
         <Status state={state} />
       </div>
@@ -70,23 +75,34 @@ const show = (def: SettingDef, value: unknown): string => {
 export function SettingsForm({ values }: { values: Record<string, unknown> }) {
   const [state, action, pending] = useActionState(saveSettings, null);
   return (
-    <form action={action} className="space-y-4">
+    <form action={action}>
       {SETTING_GROUPS.map((g) => (
-        <fieldset key={g.title} className="card p-4">
-          <legend className="sr-only">{g.title}</legend>
-          <h3 className="mb-3 font-medium">{g.title}</h3>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-            {g.items.map((def) => (
-              <label key={def.key} className={def.type === "json" ? "sm:col-span-2" : ""}>
-                <span className="label">{def.label}</span>
-                {def.type === "switch" ? (
-                  <select className="field" name={def.key} defaultValue={show(def, values[def.key])}><option value="true">on</option><option value="false">off</option></select>
-                ) : (
-                <input className={`field ${def.type === "json" ? "font-mono !text-sm" : ""}`} type={def.type === "time" ? "time" : "text"} inputMode={def.type === "number" ? "decimal" : undefined} name={def.key} defaultValue={show(def, values[def.key])} />
-                )}
-                {def.help && <span className="mt-1 block text-xs text-muted">{def.help}</span>}
-              </label>
-            ))}
+        <fieldset key={g.title} className="mb-6">
+          <legend className="mb-2 text-[0.8125rem] text-dim">{g.title}</legend>
+          <div className="group-list">
+            {g.items.map((def) => {
+              const id = `s-${def.key}`;
+              const text = (
+                <span className="min-w-0">
+                  <label htmlFor={id} className="block text-[0.9375rem]">{def.label}</label>
+                  {def.help && <span className="block text-xs text-dim">{def.help}</span>}
+                </span>
+              );
+              const wide = def.type === "json" || def.type === "list";
+              return (
+                <div key={def.key} className={wide ? "px-4 py-2" : "row"}>
+                  {text}
+                  {def.type === "switch" ? (
+                    <select id={id} className="input !w-16 flex-none" name={def.key} defaultValue={show(def, values[def.key])}><option value="true">on</option><option value="false">off</option></select>
+                  ) : (
+                    <input
+                      id={id} className={`input ${wide ? "!text-left" : "!w-24 flex-none"} ${def.type === "json" ? "!text-sm" : ""}`} type={def.type === "time" ? "time" : "text"}
+                      inputMode={def.type === "number" ? "decimal" : undefined} name={def.key} defaultValue={show(def, values[def.key])}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
         </fieldset>
       ))}

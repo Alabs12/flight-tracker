@@ -2,7 +2,9 @@
   "name": "flight-tracker-web",
   "version": "1.0.0",
   "private": true,
-  "engines": { "node": ">=20.9" },
+  "engines": {
+    "node": ">=20.9"
+  },
   "scripts": {
     "dev": "next dev -H 127.0.0.1 -p 3100",
     "build": "next build",
@@ -13,6 +15,8 @@
   },
   "dependencies": {
     "d3-geo": "3.1.2",
+    "geist": "1.9.2",
+    "maplibre-gl": "6.17.0",
     "next": "16.4.6",
     "postgres": "4.2.0",
     "react": "19.3.1",
@@ -24,6 +28,7 @@
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",
+    "@testing-library/react": "16.3.3",
     "@types/d3-geo": "^3.1.0",
     "@types/node": "^24.0.0",
     "@types/react": "19.3.3",
@@ -31,6 +36,7 @@
     "@types/topojson-client": "^3.1.5",
     "eslint": "9.39.5",
     "eslint-config-next": "16.4.6",
+    "jsdom": "31.0.1",
     "tailwindcss": "4.3.5",
     "typescript": "5.9.3",
     "vitest": "5.1.2"

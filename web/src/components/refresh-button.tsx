@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState, useTransition } from "react";
+import { useEffect, useState, useTransition, type ReactNode } from "react";
 import { refreshNow } from "@/lib/actions";
+import { Refresh } from "./icons";
 
-export function RefreshButton({ mode = "fetch", label = "Refresh now", className = "btn" }: { mode?: "fetch" | "recompute"; label?: string; className?: string }) {
+export function RefreshButton({ mode = "fetch", className = "btn", label, children }: { mode?: "fetch" | "recompute"; className?: string; label?: string; children: ReactNode }) {
   const [pending, start] = useTransition();
   const [result, setResult] = useState<{ ok: boolean; message: string } | null>(null);
 
@@ -18,6 +19,7 @@ export function RefreshButton({ mode = "fetch", label = "Refresh now", className
       <button
         type="button"
         className={className}
+        aria-label={label}
         disabled={pending}
         onClick={() =>
           start(async () => {
@@ -29,13 +31,23 @@ export function RefreshButton({ mode = "fetch", label = "Refresh now", className
           })
         }
       >
-        {pending ? "Starting…" : label}
+        {pending ? "Starting…" : children}
       </button>
       {result && (
-        <div role="status" className={`fixed inset-x-4 bottom-[calc(1rem+env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-lg border border-line p-3 text-sm shadow-lg ${result.ok ? "bg-surface" : "bg-bad-bg text-bad"}`}>
+        <div role="status" className={`fixed inset-x-4 bottom-[calc(5rem+env(safe-area-inset-bottom))] z-30 mx-auto max-w-md rounded-2xl border border-line bg-surface p-4 text-sm ${result.ok ? "text-ink" : "text-bad"}`}>
           {result.message}
         </div>
       )}
     </>
+  );
+}
+
+/** "Prices as of 15:08" with a small refresh icon. */
+export function PricesAsOf({ text }: { text: string | null }) {
+  return (
+    <RefreshButton className="-ml-1 inline-flex min-h-11 items-center gap-2 rounded-full px-1 text-[0.8125rem] text-dim hover:text-ink" label={`${text ? `Prices as of ${text}` : "No prices yet"}. Refresh now`}>
+      <Refresh />
+      {text ? `Prices as of ${text}` : "No prices yet"}
+    </RefreshButton>
   );
 }
