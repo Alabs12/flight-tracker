@@ -5,25 +5,23 @@ import * as maplibregl from "maplibre-gl";
 import type { GeoJSONSource, Map as MapLibre, StyleSpecification } from "maplibre-gl";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import type { MapData } from "@/lib/load-mode";
+import type { MapData } from "@/lib/map-data";
 import { boundsOf, CLUSTER_MAX_ZOOM, clusterPlaces, DEFAULT_BOUNDS, restyle, type LonLat } from "@/lib/trip-map";
-import { House } from "./icons";
+import { House } from "../icons";
 import { PricePill } from "./price-pill";
 
 // MapLibre's worker is a file of its own; the bundler puts it next to the app's other files.
 maplibregl.setWorkerUrl(new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).toString());
 
-const STYLES = { dark: "https://tiles.openfreemap.org/styles/dark", light: "https://tiles.openfreemap.org/styles/positron" };
+const STYLE = "https://tiles.openfreemap.org/styles/dark";
 const GIVE_UP_MS = 12_000;
-type Theme = keyof typeof STYLES;
 
-const currentTheme = (): Theme => (document.documentElement.dataset.theme === "light" ? "light" : "dark");
 const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-async function loadStyle(theme: Theme, signal: AbortSignal): Promise<StyleSpecification> {
-  const response = await fetch(STYLES[theme], { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
+async function loadStyle(signal: AbortSignal): Promise<StyleSpecification> {
+  const response = await fetch(STYLE, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
   if (!response.ok) throw new Error(`style ${response.status}`);
-  return restyle(await response.json(), theme) as StyleSpecification;
+  return restyle(await response.json()) as StyleSpecification;
 }
 
 /** Keeps React content on a map position. */
@@ -60,7 +58,7 @@ export default function TripMap({ data, onSelect, onFail }: { data: MapData; onS
     let made: MapLibre | null = null;
     let tiles = false;
     const giveUp = setTimeout(() => !tiles && fail.current(), GIVE_UP_MS);
-    loadStyle(currentTheme(), abort.signal)
+    loadStyle(abort.signal)
       .then((style) => {
         if (abort.signal.aborted || !box.current) return;
         made = new maplibregl.Map({
@@ -96,18 +94,6 @@ export default function TripMap({ data, onSelect, onFail }: { data: MapData; onS
     };
   }, []);
 
-  // --- follow the theme switch
-  useEffect(() => {
-    if (!map) return;
-    const abort = new AbortController();
-    const watcher = new MutationObserver(() => loadStyle(currentTheme(), abort.signal).then((s) => map.setStyle(s)).catch(() => {}));
-    watcher.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    return () => {
-      watcher.disconnect();
-      abort.abort();
-    };
-  }, [map]);
-
   // --- route lines
   useEffect(() => {
     if (!map || !styled) return;
@@ -120,13 +106,13 @@ export default function TripMap({ data, onSelect, onFail }: { data: MapData; onS
       source.setData(shape);
       return;
     }
-    const ink = getComputedStyle(document.documentElement).getPropertyValue("--ink").trim();
+    const color = getComputedStyle(document.documentElement).getPropertyValue("--accent").trim();
     map.addSource("routes", { type: "geojson", data: shape });
     for (const dashed of [false, true])
       map.addLayer({
         id: `routes-${dashed ? "dashed" : "solid"}`, type: "line", source: "routes", filter: ["==", ["get", "dashed"], dashed],
         layout: { "line-cap": dashed ? "butt" : "round", "line-join": "round" },
-        paint: { "line-color": ink, "line-width": 1.5, "line-opacity": 0.85, ...(dashed ? { "line-dasharray": [3, 3] } : {}) },
+        paint: { "line-color": color, "line-width": 2, "line-opacity": 0.85, ...(dashed ? { "line-dasharray": [3, 3] } : {}) },
       });
   }, [map, styled, data.paths]);
 

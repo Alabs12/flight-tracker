@@ -20,7 +20,7 @@ Laptop worker (Docker, evenings)              task queue (leases)
 |---|---|
 | `db/migrations`, `db/seed` | Plain SQL. Airports, route candidates, default watches |
 | `fetcher/` | Python 3.12: source adapters, planner (freshness tiers), trip engine, alerts |
-| `web/` | Next.js app: results, map (MapLibre + OpenFreeMap), watches, settings, health. Vercel root directory |
+| `web/` | Next.js app: flight search, map (MapLibre + OpenFreeMap), watches, settings, health. Vercel root directory |
 | `.github/workflows/` | `fetch` (hourly), `keepalive`, `probe`, `migrate`, `cleanup` (manual or monthly), `ci` |
 | `docker-compose.worker.yml` | The laptop worker, see `docs/DEPLOY-WORKER.md` |
 | `docs/` | `DEPLOY.md` setup · `DEPLOY-WORKER.md` laptop worker · `CONFIG.md` every setting · `sources.md` what works live · `DECISIONS.md` choices made |

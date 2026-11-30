@@ -1,5 +1,5 @@
-import { Hero, Section } from "@/components/hero";
-import { Chevron } from "@/components/icons";
+import { Chevron, Warning } from "@/components/icons";
+import { PageHead, Section, Stat } from "@/components/page-parts";
 import { PricesAsOf } from "@/components/refresh-button";
 import { requireUser } from "@/lib/auth";
 import { ago, asOf, count, sourceName, stamp } from "@/lib/format";
@@ -10,7 +10,8 @@ import { settingNumber, settingOn } from "@/lib/settings";
 export const metadata = { title: "Health" };
 
 function Status({ value }: { value: string }) {
-  return <span className={`text-[0.8125rem] ${value === "ok" || value === "on" ? "text-good" : value === "failed" ? "text-bad" : "text-muted"}`}>{value}</span>;
+  const tone = value === "ok" || value === "on" ? "text-good" : value === "failed" ? "text-bad" : "text-muted";
+  return <span className={`inline-flex items-center gap-1.5 text-[0.8125rem] font-medium ${tone}`}><span className="size-2 rounded-full bg-current" aria-hidden />{value}</span>;
 }
 
 const seconds = (r: Run) => (r.finished_at ? Math.round((r.finished_at.getTime() - r.started_at.getTime()) / 1000) : null);
@@ -42,22 +43,18 @@ export default async function HealthPage() {
   const last = runs.find((r) => r.source === "total");
   return (
     <>
-      <h1 className="sr-only">Health</h1>
-      <Hero
-        label="Current fares"
-        value={count(stats.fares)}
-        detail={`${count(stats.history)} price changes stored, ${stats.activeRoutes} of ${stats.routes} routes active`}
-        stats={[
-          { label: "Last check", value: last?.finished_at ? asOf(last.finished_at) : "–" },
-          { label: "Status", value: last?.status ?? "–", tone: last?.status === "ok" ? "good" : last?.status === "failed" ? "bad" : undefined },
-          { label: "Messages", value: String(last?.alerts ?? "–") },
-        ]}
-      >
+      <PageHead title="Health" detail={`${count(stats.history)} price changes stored, ${stats.activeRoutes} of ${stats.routes} routes active`}>
         <PricesAsOf text={last?.finished_at ? asOf(last.finished_at) : null} />
-      </Hero>
+      </PageHead>
+      <div className="grid grid-cols-2 gap-3 min-[900px]:grid-cols-4">
+        <Stat label="Current fares" value={count(stats.fares)} />
+        <Stat label="Last check" value={last?.finished_at ? asOf(last.finished_at) : "–"} />
+        <Stat label="Status" value={last?.status ?? "–"} tone={last?.status === "ok" ? "good" : last?.status === "failed" ? "bad" : undefined} />
+        <Stat label="Messages" value={String(last?.alerts ?? "–")} note="in the last run" />
+      </div>
 
       <Section title="Limits">
-        <div className="group-list">
+        <div className="grid gap-3 min-[900px]:grid-cols-3">
           {limit > 0 ? (
             <Meter label="Actions minutes this month" value={`${count(minutes.used)} of ${count(limit)}`} note={`about ${count(minutes.projected)} projected`} warn={minutes.projected > warn ? `Projected above ${warn}: lower the budget in Settings` : undefined} />
           ) : (
@@ -77,14 +74,14 @@ export default async function HealthPage() {
 
       <Section title="Workers">
         {workers.length === 0 && <p className="text-sm text-muted">No run yet.</p>}
-        <ul className="group-list">
+        <ul className="grid gap-3 min-[720px]:grid-cols-2 min-[1024px]:grid-cols-3">
           {workers.map((w) => (
-            <li key={w.name} className="px-4 py-3">
+            <li key={w.name} className="card p-4">
               <div className="flex items-center justify-between gap-3"><span className="font-medium">{w.name}</span><Status value={isOnline(w, now) ? "on" : "off"} /></div>
               <p className="text-[0.8125rem] text-muted">
                 seen {ago(w.last_seen)}{w.last_run && `, last run ${ago(w.last_run)} (${w.last_status})`}, {w.interval_min ? `every ${w.interval_min} min` : "started by GitHub"}
               </p>
-              <p className="text-[0.8125rem] text-dim">{w.sources.map(sourceName).join(", ")}</p>
+              <p className="text-[0.8125rem] text-muted">{w.sources.map(sourceName).join(", ")}</p>
             </li>
           ))}
         </ul>
@@ -92,12 +89,12 @@ export default async function HealthPage() {
 
       <Section title="Sources">
         {health.length === 0 && <p className="text-sm text-muted">No run yet.</p>}
-        <ul className="group-list">
+        <ul className="grid gap-3 min-[720px]:grid-cols-2 min-[1024px]:grid-cols-3">
           {health.map((h) => (
-            <li key={h.source} className="px-4 py-3">
+            <li key={h.source} className="card p-4">
               <div className="flex items-center justify-between gap-3"><span className="font-medium">{sourceName(h.source)}</span><Status value={h.fail_streak === 0 ? "ok" : "failed"} /></div>
               <p className="text-[0.8125rem] text-muted">{h.last_ok_at ? `last success ${ago(h.last_ok_at)}` : "never succeeded"}{h.fail_streak > 0 && `, ${h.fail_streak} failed run${h.fail_streak === 1 ? "" : "s"} in a row`}</p>
-              {h.fail_streak > 0 && <p className="mt-1 break-words text-xs text-dim">{h.last_error}</p>}
+              {h.fail_streak > 0 && <p className="mt-1 break-words text-xs text-muted">{h.last_error}</p>}
             </li>
           ))}
         </ul>
@@ -128,7 +125,7 @@ export default async function HealthPage() {
                     <div key={r.id} className="border-t border-line py-2 text-[0.8125rem]">
                       <div className="flex justify-between gap-3"><span>{sourceName(r.source)}</span><Status value={r.status} /></div>
                       <p className="text-muted">{r.tasks_done} of {r.tasks_due} tasks, {r.requests} requests, {r.errors} errors, {r.fares_seen} fares ({r.fares_changed} changed), {length(seconds(r))}</p>
-                      {r.notes && <p className="break-words text-xs text-dim">{r.notes}</p>}
+                      {r.notes && <p className="break-words text-xs text-muted">{r.notes}</p>}
                     </div>
                   ))}
                 </div>
@@ -143,10 +140,11 @@ export default async function HealthPage() {
 
 function Meter({ label, value, note, warn }: { label: string; value: string; note: string; warn?: string }) {
   return (
-    <div className="px-4 py-3">
-      <div className="flex items-baseline justify-between gap-3"><span className="text-[0.9375rem]">{label}</span><span className="font-medium">{value}</span></div>
-      <p className="text-right text-[0.8125rem] text-muted">{note}</p>
-      {warn && <p className="note mt-2">{warn}</p>}
+    <div className="card p-4">
+      <p className="field-label">{label}</p>
+      <p className="mt-1 text-xl font-bold tracking-tight">{value}</p>
+      <p className="mt-0.5 text-[0.8125rem] text-muted">{note}</p>
+      {warn && <p className="note mt-2"><Warning className="mt-0.5 flex-none text-bad" />{warn}</p>}
     </div>
   );
 }

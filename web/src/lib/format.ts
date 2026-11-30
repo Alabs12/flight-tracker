@@ -45,7 +45,7 @@ export function vacation(days: number, estimated = false): string {
   return estimated ? `≤ ${text}` : text;
 }
 
-export function ago(value: Date | string, now = Date.now()): string {
+export function ago(value: Date | string | number, now = Date.now()): string {
   const minutes = Math.max(0, Math.round((now - new Date(value).getTime()) / 60_000));
   if (minutes < 60) return `${minutes} min ago`;
   if (minutes < 48 * 60) return `${Math.round(minutes / 60)} h ago`;
@@ -67,8 +67,38 @@ export function sourceList(sources: { source: string; price: number }[]): string
   return sources.length > 1 ? sources.map((s) => `${sourceName(s.source)} ${euro(s.price)}`).join(", ") : sources.map((s) => sourceName(s.source)).join("");
 }
 
-export function legTime(f: Fare | undefined): string {
+export function legTime(f: Pick<Fare, "dep_time" | "arr_time" | "arr_estimated" | "dep_not_before"> | undefined): string {
   if (!f) return "";
   if (f.dep_time) return `${clock(f.dep_time)}${f.arr_time ? `–${f.arr_estimated ? "~" : ""}${clock(f.arr_time)}` : ""}`;
   return f.dep_not_before ? `after ${clock(f.dep_not_before)}` : "time on booking page";
 }
+
+/** "4 h 35 min", with "~" when a part of it is estimated. */
+export function duration(minutes: number | null, estimated = false): string {
+  if (minutes === null) return "";
+  const h = Math.floor(minutes / 60);
+  const m = Math.round(minutes % 60);
+  return `${estimated ? "~" : ""}${[h && `${h} h`, (m || !h) && `${m} min`].filter(Boolean).join(" ").replaceAll(" ", "\u00a0")}`;
+}
+
+/** "0.5 day off", "No day off". */
+export function daysOff(days: number, estimated = false): string {
+  if (days === 0) return "No day off";
+  return `${estimated ? "≤ " : ""}${days} ${days <= 1 ? "day" : "days"} off`;
+}
+
+const DAY_ONLY = new Intl.DateTimeFormat("en-GB", { day: "numeric", timeZone: "UTC" });
+const DAY_MONTH = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const WEEKDAY = new Intl.DateTimeFormat("en-GB", { weekday: "short", timeZone: "UTC" });
+const MONTH_SHORT = new Intl.DateTimeFormat("en-GB", { month: "short", timeZone: "UTC" });
+export const dayMonth = (iso: string) => DAY_MONTH.format(utc(iso));
+export const weekdayName = (iso: string) => WEEKDAY.format(utc(iso));
+export const monthShort = (iso: string) => MONTH_SHORT.format(utc(iso));
+/** "5–7 Feb", "30 Jan – 1 Feb". */
+export const dayRange = (from: string, to: string) =>
+  from.slice(0, 7) === to.slice(0, 7) ? `${DAY_ONLY.format(utc(from))}–${dayMonth(to)}` : `${dayMonth(from)} – ${dayMonth(to)}`;
+/** "Fri 5 – Sun 7 Feb". */
+export const tripDates = (from: string, to: string) =>
+  `${weekdayName(from)} ${from.slice(0, 7) === to.slice(0, 7) ? DAY_ONLY.format(utc(from)) : dayMonth(from)} – ${weekdayName(to)} ${dayMonth(to)}`;
+/** 1110 → "18:30". */
+export const minuteClock = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;

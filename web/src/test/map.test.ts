@@ -44,7 +44,7 @@ describe("clustering", () => {
       for (const b of clusters)
         if (a !== b) {
           const [p, q] = [pixels(a.at, 3.2), pixels(b.at, 3.2)];
-          expect(Math.abs(p[0] - q[0]) >= 62 || Math.abs(p[1] - q[1]) >= 34).toBe(true);
+          expect(Math.abs(p[0] - q[0]) >= 72 || Math.abs(p[1] - q[1]) >= 36).toBe(true);
         }
   });
 });
@@ -103,11 +103,10 @@ describe("map style", () => {
       { id: "place_city", type: "symbol", layout: { "icon-image": "circle-11", "text-field": "{name}" }, paint: {} },
     ],
   };
-  it("keeps land, water, borders and names in the app's greys", () => {
-    const dark = restyle(style, "dark");
+  it("keeps land, water, borders and names in the app's colours", () => {
+    const dark = restyle(style);
     expect(dark.layers.map((l) => l.id)).toEqual(["background", "water", "boundary_country_z5-", "place_city"]);
-    expect((dark.layers[1].paint as Record<string, string>)["fill-color"]).toBe("#000000");
-    expect((restyle(style, "light").layers[1].paint as Record<string, string>)["fill-color"]).not.toBe("#000000");
+    expect((dark.layers[1].paint as Record<string, string>)["fill-color"]).toBe("#0b0f17");
     expect(Object.keys(dark.sources)).toEqual(["openmaptiles"]);
     expect(dark.layers[3].layout).not.toHaveProperty("icon-image");
   });

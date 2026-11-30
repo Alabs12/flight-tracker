@@ -2,6 +2,7 @@
 
 import { useState, useTransition, type ReactNode } from "react";
 import { deleteWatch, saveWatch } from "@/lib/actions";
+import { Note } from "./search/journey";
 import type { WatchInput } from "@/lib/watch-schema";
 
 type Origin = { iata: string; city: string; origin_group: string };
@@ -14,7 +15,7 @@ function Num({ label, value, onChange, step = 1, hint, nullable }: { label: stri
   const [text, setText] = useState(value == null ? "" : String(value));
   return (
     <label className="row">
-      <span className="row-label">{label}{hint && <span className="block text-xs text-dim">{hint}</span>}</span>
+      <span className="row-label">{label}{hint && <span className="block text-xs text-muted">{hint}</span>}</span>
       <input
         className="input" inputMode="decimal" value={text} placeholder={nullable ? "no limit" : undefined}
         onChange={(e) => {
@@ -50,8 +51,8 @@ function Switch({ label, checked, onChange }: { label: string; checked: boolean;
 
 function Group({ title, note, children }: { title: string; note?: string; children: ReactNode }) {
   return (
-    <section className="mt-8">
-      <h2 className="section-label mb-2">{title}</h2>
+    <section className="break-inside-avoid pt-6">
+      <h2 className="section-title mb-2">{title}</h2>
       {note && <p className="mb-3 text-[0.8125rem] text-muted">{note}</p>}
       <div className="group-list">{children}</div>
     </section>
@@ -61,7 +62,7 @@ function Group({ title, note, children }: { title: string; note?: string; childr
 function Days({ legend, value, onChange }: { legend: string; value: number[]; onChange: (v: number[]) => void }) {
   return (
     <fieldset className="px-4 py-3">
-      <legend className="float-left mb-2 w-full text-[0.9375rem]">{legend}{value.length === 0 && <span className="text-dim"> any day</span>}</legend>
+      <legend className="float-left mb-2 w-full text-[0.9375rem]">{legend}{value.length === 0 && <span className="text-muted"> any day</span>}</legend>
       <div className="clear-left grid grid-cols-7 gap-1 [&_.chip]:justify-center [&_.chip]:px-0 [&_.chip]:text-[0.8125rem]">
         {DAYS.map((name, i) => (
           <Check key={name} label={name} checked={value.includes(i + 1)} onChange={(on) => onChange(on ? [...value, i + 1].sort() : value.filter((d) => d !== i + 1))} />
@@ -94,6 +95,7 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <div className="gap-6 min-[900px]:columns-2">
       <Group title="Watch">
         <label className="row"><span className="row-label">Name</span><input className="input" value={w.name} onChange={(e) => set({ name: e.target.value })} required maxLength={60} /></label>
         <Switch label="Active" checked={w.active} onChange={(active) => set({ active })} />
@@ -123,7 +125,7 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
           </fieldset>
         ) : (
           <label className="row">
-            <span className="row-label">Only to<span className="block text-xs text-dim">airport codes</span></span>
+            <span className="row-label">Only to<span className="block text-xs text-muted">airport codes</span></span>
             <input className="input" value={dests} onChange={(e) => { setResult(null); setDests(e.target.value); }} placeholder="anywhere" autoCapitalize="characters" />
           </label>
         )}
@@ -153,14 +155,14 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
       </Group>
 
       {!tunisia && (
-        <section className="mt-8">
-          <h2 className="section-label mb-2">Day patterns</h2>
+        <section className="break-inside-avoid pt-6">
+          <h2 className="section-title mb-2">Day patterns</h2>
           <p className="mb-3 text-[0.8125rem] text-muted">A trip must fit one enabled pattern. Without any, the nights range above applies to every day.</p>
           <div className="space-y-4">
             {w.patterns.map((p, i) => (
               <div key={i} className="group-list">
                 <div className="row">
-                  <input className="input !text-left font-medium" aria-label="Pattern name" value={p.name} onChange={(e) => pattern(i, { name: e.target.value })} maxLength={40} />
+                  <input className="input font-medium" aria-label="Pattern name" value={p.name} onChange={(e) => pattern(i, { name: e.target.value })} maxLength={40} />
                   <label className="flex min-h-11 items-center"><input type="checkbox" role="switch" className="switch" aria-label={`${p.name} enabled`} checked={p.enabled} onChange={(e) => pattern(i, { enabled: e.target.checked })} /></label>
                 </div>
                 <Days legend="Leave on" value={p.out_dow} onChange={(out_dow) => pattern(i, { out_dow })} />
@@ -176,7 +178,7 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
                 <Num label="Nights from" nullable value={p.nights_min} onChange={(v) => pattern(i, { nights_min: v })} />
                 <Num label="Nights to" nullable value={p.nights_max} onChange={(v) => pattern(i, { nights_max: v })} />
                 <Num label="Max vacation days" nullable step={0.5} value={p.max_vacation_days} onChange={(v) => pattern(i, { max_vacation_days: v })} />
-                <button type="button" className="row w-full text-left text-[0.9375rem] text-muted" onClick={() => set({ patterns: w.patterns.filter((_, j) => j !== i) })}>Remove pattern</button>
+                <button type="button" className="row w-full text-left text-[0.9375rem] text-bad hover:bg-raised" onClick={() => set({ patterns: w.patterns.filter((_, j) => j !== i) })}>Remove pattern</button>
               </div>
             ))}
           </div>
@@ -196,15 +198,16 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
             <>
               <Num label="Longest stopover, hours" value={w.max_stopover_hours} onChange={(v) => set({ max_stopover_hours: v ?? 48 })} />
               <label className="row">
-                <span className="row-label">Also connecting to<span className="block text-xs text-dim">max 5 airports</span></span>
+                <span className="row-label">Also connecting to<span className="block text-xs text-muted">max 5 airports</span></span>
                 <input className="input" value={interesting} onChange={(e) => { setResult(null); setInteresting(e.target.value); }} placeholder="LIS, TFS" autoCapitalize="characters" />
               </label>
-              <div className="px-4 py-3"><p className="note">Self-transfer trips are separate tickets. If the first flight is late, the second one is lost.</p></div>
+              <div className="px-4 py-3"><Note>Self-transfer trips are separate tickets. If the first flight is late, the second one is lost.</Note></div>
             </>
           )}
         </Group>
       )}
 
+      </div>
       <div className="mt-8 flex flex-wrap items-center gap-3">
         <button className="btn btn-primary" disabled={pending}>{pending ? "Saving…" : "Save watch"}</button>
         {id !== null &&

@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Empty, Hero, Section } from "@/components/hero";
+import { Left, SearchIcon } from "@/components/icons";
+import { Empty, PageHead, Section, Stat } from "@/components/page-parts";
 import { PriceChart } from "@/components/price-chart";
+import { AirlineBadge, Note } from "@/components/search/journey";
 import { requireUser } from "@/lib/auth";
 import type { Search } from "@/lib/filters";
 import { ago, airline, dayYear, euro, euroShort, legTime, priceChange, sourceList, sourceName, stamp, vacation } from "@/lib/format";
@@ -23,9 +25,11 @@ export default async function TripPage({ searchParams }: { searchParams: Promise
   if (!watch) notFound();
   if (!variants.length)
     return (
-      <Empty title="This trip is no longer available">
-        A flight was sold out or removed, or it no longer fits the watch. <Link className="underline" href={`/${watch.mode}`}>Back to the list</Link>
-      </Empty>
+      <div className="pt-9">
+        <Empty title="This trip is no longer available" icon={<SearchIcon />} action={<Link className="btn btn-primary" href={`/${watch.mode}`}>Back to the flights</Link>}>
+          A flight was sold out or removed, or it no longer fits the watch.
+        </Empty>
+      </div>
     );
   const trip = variants[0];
   const ids = [...trip.out_ids, ...trip.ret_ids];
@@ -34,53 +38,60 @@ export default async function TripPage({ searchParams }: { searchParams: Promise
   const now = new Date().getTime();
   const total = combine(ids.map((id) => history[id] ?? []));
   const before = total.length > 1 ? total[total.length - 2].price : null;
+  const change = before === null ? null : priceChange(trip.total, before);
 
   const leg = (f: Fare | undefined, i: number) =>
     f && (
-      <li key={f.id} className="px-4 py-3">
-        {i > 0 && <p className="note mb-2">Change here: new ticket, collect bags, check in again.</p>}
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0 text-[0.8125rem]">
-            <p className="text-[0.9375rem] font-medium">{[f.origin, ...f.via, f.dest].map(name).join(" → ")}</p>
-            <p className="text-muted">{dayYear(f.dep_date)}, {legTime(f)}{f.arr_estimated ? " (arrival estimated)" : ""}</p>
-            <p className="text-muted">{`${airline(f.carrier)} ${f.flight_no}`.trim()} · {f.bag_label || "check bag rules"}</p>
-            <p className="text-dim">{f.sources.length > 1 ? "Found on " : ""}{sourceList(f.sources) || sourceName(f.source)}, seen {ago(f.last_seen)}</p>
+      <li key={f.id} className="p-4">
+        {i > 0 && <div className="mb-2"><Note>Change here: new ticket, collect bags, check in again.</Note></div>}
+        <div className="flex items-start gap-3">
+          <AirlineBadge code={f.carrier.slice(0, 2)} />
+          <div className="min-w-0 flex-1 text-[0.8125rem] text-muted">
+            <p className="text-[0.9375rem] font-semibold text-ink">{[f.origin, ...f.via, f.dest].map(name).join(" → ")}</p>
+            <p>{dayYear(f.dep_date)}, {legTime(f)}{f.arr_estimated ? " (arrival estimated)" : ""}</p>
+            <p>{`${airline(f.carrier)} ${f.flight_no}`.trim()}, {f.bag_label || "check bag rules"}</p>
+            <p>Found on {sourceList(f.sources) || sourceName(f.source)}, seen {ago(f.last_seen)}</p>
           </div>
-          {f.booking_url && <a className="btn" href={f.booking_url} target="_blank" rel="noreferrer" aria-label={`Book ${f.origin} to ${f.dest} for ${euro(f.price)}`}>{euro(f.price)}</a>}
+          <div className="flex-none text-right">
+            <p className="text-lg font-bold">{euro(f.price)}</p>
+            {f.booking_url && <a className="btn btn-primary btn-sm mt-1" href={f.booking_url} target="_blank" rel="noreferrer" aria-label={`Book ${f.origin} to ${f.dest} for ${euro(f.price)}`}>View deal</a>}
+          </div>
         </div>
       </li>
     );
 
   return (
     <>
-      <Link className="link mt-2" href={`/${watch.mode}?watch=${watch.id}`}>Back to the list</Link>
-      <Hero
-        label={name(trip.dest_in)}
-        value={euro(trip.total)}
-        change={before === null ? null : priceChange(trip.total, before)}
-        stats={[
-          { label: "Max price", value: euroShort(trip.max_allowed), tone: trip.total <= trip.max_allowed ? "good" : "bad" },
-          { label: "Nights", value: String(trip.nights) },
-          { label: "Vacation", value: vacation(trip.vacation_days, trip.vacation_estimated) },
-        ]}
-      >
-        {trip.pattern && <span className="tag">{trip.pattern}</span>}
-        {trip.origin !== trip.return_to && <p className="text-sm text-muted">You leave from {name(trip.origin)} and come back to {name(trip.return_to)}.</p>}
-        {trip.dest_in !== trip.dest_out && <p className="text-sm text-muted">You land at {name(trip.dest_in)} and fly back from {name(trip.dest_out)}.</p>}
-        {trip.warnings.map((w) => <p key={w} className="note mt-3">{w}</p>)}
-      </Hero>
+      <Link className="link mt-3" href={`/${watch.mode}?watch=${watch.id}`}><Left className="-ml-1.5" />Back to the flights</Link>
+      <PageHead
+        title={name(trip.dest_in)}
+        detail={[
+          trip.pattern,
+          trip.origin !== trip.return_to && `You leave from ${name(trip.origin)} and come back to ${name(trip.return_to)}.`,
+          trip.dest_in !== trip.dest_out && `You land at ${name(trip.dest_in)} and fly back from ${name(trip.dest_out)}.`,
+        ].filter(Boolean).join(" ")}
+      />
+      <div className="grid grid-cols-2 gap-3 min-[900px]:grid-cols-4">
+        <Stat label="Total" value={euro(trip.total)} note={change && <span className={change.tone === "good" ? "text-good" : "text-bad"}>{change.text}</span>} />
+        <Stat label="Max price" value={euroShort(trip.max_allowed)} tone={trip.total <= trip.max_allowed ? "good" : "bad"} />
+        <Stat label="Nights" value={String(trip.nights)} />
+        <Stat label="Vacation" value={vacation(trip.vacation_days, trip.vacation_estimated)} />
+      </div>
+      {trip.warnings.map((w) => <div key={w} className="mt-4"><Note>{w}</Note></div>)}
 
-      <Section title="Out"><ul className="group-list">{trip.out_ids.map((id, i) => leg(fares[id], i))}</ul></Section>
-      <Section title="Back"><ul className="group-list">{trip.ret_ids.map((id, i) => leg(fares[id], i))}</ul></Section>
-      <p className="mt-3 text-[0.8125rem] text-dim">
+      <div className="grid items-start gap-x-6 min-[1024px]:grid-cols-2">
+        <Section title="Out"><ul className="group-list">{trip.out_ids.map((id, i) => leg(fares[id], i))}</ul></Section>
+        <Section title="Back"><ul className="group-list">{trip.ret_ids.map((id, i) => leg(fares[id], i))}</ul></Section>
+      </div>
+      <p className="mt-3 text-[0.8125rem] text-muted">
         Every leg is booked separately. Prices are the raw cheapest fare without extras; check them on the booking page.
         {variants.length > 1 && ` Other flights on the same days: ${variants.slice(1).map((v) => `${euro(v.total)} with ${vacation(v.vacation_days, v.vacation_estimated)} off`).join(", ")}.`}
       </p>
 
       <Section title="Price history">
-        <div className="space-y-7">
-          <PriceChart title="Whole trip" points={total} now={now} />
-          {ids.map((id) => fares[id] && <PriceChart key={id} title={`${fares[id].origin} → ${fares[id].dest}`} points={history[id] ?? []} now={now} />)}
+        <div className="grid gap-3 min-[900px]:grid-cols-2">
+          <div className="card p-4"><PriceChart title="Whole trip" points={total} now={now} /></div>
+          {ids.map((id) => fares[id] && <div key={id} className="card p-4"><PriceChart title={`${fares[id].origin} → ${fares[id].dest}`} points={history[id] ?? []} now={now} /></div>)}
         </div>
       </Section>
 

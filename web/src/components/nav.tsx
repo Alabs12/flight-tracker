@@ -2,41 +2,40 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { logout } from "@/lib/actions";
-import { Gear, Leave } from "./icons";
-import { ThemeToggle } from "./theme-toggle";
+import { Bell, Gear, Plane, Pulse } from "./icons";
 
-const TABS = [["/tunisia", "Tunisia"], ["/explore", "Explore"], ["/watches", "Watches"], ["/health", "Health"]] as const;
+const TABS = [["/tunisia", "Tunisia"], ["/explore", "Explore"]] as const;
 
-/** One pill track. At the top on wide screens, under the thumb on the phone. */
-export function Nav({ isOwner, theme }: { isOwner: boolean; theme: "dark" | "light" }) {
+/** Name, the two searches, and icons for the rest. The searches get a line of their own on the phone. */
+export function Nav({ isOwner }: { isOwner: boolean }) {
   const path = usePathname();
-  const is = (p: string) => path === p || path.startsWith(`${p}/`) || (p === "/watches" && path === "/trip");
+  const is = (p: string) => path === p || path.startsWith(`${p}/`);
+  const icons = [["/watches", "Watches", Bell], ["/health", "Health", Pulse], ...(isOwner ? [["/settings", "Settings", Gear] as const] : [])] as const;
   return (
-    <header className="pt-[env(safe-area-inset-top)]">
-      <div className="absolute right-[max(0.5rem,env(safe-area-inset-right))] top-[calc(0.5rem+env(safe-area-inset-top))] z-10 flex min-[860px]:right-4 min-[860px]:top-4">
-        <ThemeToggle initial={theme} />
-        {isOwner && <Link className={`icon-btn ${is("/settings") ? "!text-ink" : ""}`} href="/settings" aria-label="Settings" aria-current={is("/settings") ? "page" : undefined}><Gear /></Link>}
-        <form action={logout}><button className="icon-btn" aria-label="Log out"><Leave /></button></form>
-      </div>
-      <nav
-        aria-label="Pages"
-        className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-page px-4 pb-[calc(0.5rem+env(safe-area-inset-bottom))] pt-2 min-[860px]:static min-[860px]:border-0 min-[860px]:px-0 min-[860px]:pb-0 min-[860px]:pt-4"
-      >
-        <div className="mx-auto flex max-w-[33rem] rounded-full bg-surface p-1">
+    <header className="border-b border-line bg-page pt-[env(safe-area-inset-top)]">
+      <div className="page flex flex-wrap items-center gap-x-6 min-[720px]:h-16 min-[720px]:flex-nowrap">
+        <Link href="/" className="flex h-14 items-center gap-2.5 font-semibold tracking-tight">
+          <span className="flex size-8 items-center justify-center rounded-[0.625rem] bg-accent text-accent-ink"><Plane size={18} /></span>
+          Flight tracker
+        </Link>
+        <nav aria-label="Search" className="order-last flex w-full gap-2 pb-3 min-[720px]:order-none min-[720px]:w-auto min-[720px]:pb-0">
           {TABS.map(([href, label]) => (
             <Link
               key={href}
               href={href}
               aria-current={is(href) ? "page" : undefined}
-              className={`flex min-h-11 flex-1 items-center justify-center rounded-full text-[0.8125rem] font-medium ${is(href) ? "bg-raised text-ink" : "text-muted hover:text-ink"}`}
+              className={`flex min-h-11 flex-1 items-center justify-center rounded-xl px-5 text-[0.9375rem] font-medium transition-colors min-[720px]:flex-none ${is(href) ? "bg-accent text-accent-ink" : "bg-surface text-ink hover:bg-raised min-[720px]:bg-transparent"}`}
             >
               {label}
             </Link>
           ))}
-        </div>
-      </nav>
-      <div className="h-11 min-[860px]:hidden" />
+        </nav>
+        <nav aria-label="More" className="-mr-2 ml-auto flex">
+          {icons.map(([href, label, Icon]) => (
+            <Link key={href} href={href} className="icon-btn" aria-label={label} title={label} aria-current={is(href) ? "page" : undefined}><Icon /></Link>
+          ))}
+        </nav>
+      </div>
     </header>
   );
 }

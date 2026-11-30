@@ -45,7 +45,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 ## App and operations
 
 22. *(replaced by 49)*
-23. Result lists show trips within your limits; a chosen heatmap day shows all its trips, the max price field overrides.
+23. Result lists show trips within your limits; a chosen day, weekend or destination shows all its trips, the max price field overrides.
 24. **Friends** log in with their own password (no user name); the owner's is `APP_PASSWORD`. Settings are owner-only.
 25. **Cleanup never deletes by itself** (PLAN §10): it warns at 70%, deleting needs `confirm = DELETE`.
 26. "Refresh now": at most every 30 minutes; "Recompute": every 3 minutes.
@@ -96,14 +96,23 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
     Kiwi 165 s, Google and Ryanair 60 s, the others 45 s. With many sources a run may end up to 45 s over its budget.
 48. **Actions minutes:** a stored limit of 2000 is removed by migration 003; Health shows "unlimited".
 
-## Look and map (2026-11-30)
+## Look, search and map (2026-11-30)
 
-49. **PlanAla look** after Ala's screenshot and rules (its source was not available): tokens in `globals.css`, Geist self-hosted through the `geist`
-    package, dark by default. The theme is a cookie, so the server already renders the right one.
-50. **Green and red:** cheaper, under max and "works" are green; dearer, above max and "failed" are red. The change on a row compares with
-    the price before its last change. Telegram messages keep their format.
-51. **Map:** MapLibre 6.17.0 (every version up to 6.4.0 has a critical XSS advisory) and OpenFreeMap, reduced to land, water, borders and names in the app's greys. It is
-    downloaded only when the map opens (about 1 MB). The browser then talks to tiles.openfreemap.org; nothing about the trips is sent.
-52. **Map filter** is its own address parameter (`place`), so it does not change the airport filter. Destinations above the limit are grey and
-    still tappable; a typed max price hides dearer ones. A cluster stands at its cheapest destination; tapping it zooms in.
-53. **No tiles** (style refused, tiles fail, 12 s without one, no WebGL): the simple map with a notice and "Try again".
+49. **Flight-search look, dark only** (Ala's brief; replaces the PlanAla look, the light theme and its switch). Tokens in `globals.css`, one accent (sky), green and red
+    only for prices and status, Geist self-hosted. No logos: airlines are circles with their code. "Log out" moved to Settings and Watches.
+50. **Green and red:** under max, cheaper and "works" are green; dearer, above max and "failed" are red. The change on a card compares with
+    the price before its last change. Telegram messages keep their format. Cards show whole euros, the details show cents.
+51. **The browser filters.** A result page gets every stored trip of the watch once (at most 6000, about 190 KB compressed for 3,700 trips); filters, sorting, prices per
+    date and per airline are pure functions (`lib/search.ts`). No edit asks the server or wakes Neon; only price histories of the cards on
+    screen are fetched (`/history`), each once.
+52. **Best** = price + 6 € per hour on the way + 25 € per vacation day. Unknown durations count as 12 h, and come last in **Fastest**.
+    Durations respect time zones; estimated ones have `~`.
+53. **Airline filter:** trips with at least one flight of a chosen airline, because the price beside it is the cheapest such trip. Unknown departure times pass a
+    time filter only when their known lower bound is enough. **Self-transfer off** also hides Kiwi's combinations of airlines that do not cooperate.
+54. **View deal** opens one link, or a short menu when there are several tickets: browsers block more than one new tab at a time.
+55. **Explore opens with Everywhere** (one card per destination, cheapest first), with the map from 1024 px on. The strip shows weekends there and days in Tunisia.
+56. **Map:** MapLibre 6.17.0 (every version up to 6.4.0 has a critical XSS advisory) and OpenFreeMap, reduced to land, water, borders and names in the app's colours. It is
+    downloaded only when a map is shown (about 1 MB). The browser then talks to tiles.openfreemap.org; nothing about the trips is sent.
+57. **Chosen destination** is its own address parameter (`place`). Destinations above the limit are grey and still tappable; an own max price hides
+    dearer ones. A cluster stands at its cheapest destination; tapping it zooms in.
+58. **No tiles** (style refused, tiles fail, 12 s without one, no WebGL): the simple map with a notice and "Try again".

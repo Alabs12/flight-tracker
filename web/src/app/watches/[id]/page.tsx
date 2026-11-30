@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { Left } from "@/components/icons";
 import { RefreshButton } from "@/components/refresh-button";
 import { WatchEditor } from "@/components/watch-editor";
 import { requireUser } from "@/lib/auth";
@@ -26,11 +27,11 @@ export default async function WatchPage({ params, searchParams }: { params: Prom
     initial = rest;
   }
   return (
-    <div className="pt-2">
-      <Link className="link" href="/watches">All watches</Link>
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold tracking-tight">{watchId ? initial.name : `New ${initial.mode === "tunisia" ? "Tunisia" : "Explore"} watch`}</h1>
-        {watchId && <RefreshButton mode="recompute">Recompute</RefreshButton>}
+    <div className="mx-auto max-w-5xl">
+      <Link className="link mt-3" href="/watches"><Left className="-ml-1.5" />All watches</Link>
+      <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
+        <h1 className="text-2xl font-semibold tracking-tight min-[720px]:text-[1.75rem]">{watchId ? initial.name : `New ${initial.mode === "tunisia" ? "Tunisia" : "Explore"} watch`}</h1>
+        {watchId && <RefreshButton mode="recompute" className="btn btn-sm">Recompute</RefreshButton>}
       </div>
       {search.saved && <p role="status" className="mt-2 text-sm text-good">Created. Prices for new routes appear over the next runs.</p>}
       <WatchEditor id={watchId} initial={initial} origins={origins} />

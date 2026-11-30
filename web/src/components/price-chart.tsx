@@ -34,7 +34,7 @@ export function PriceChart({ title, points, now }: { title: string; points: Poin
   const x = (t: number) => ((t - start) / (end - start)) * (width - 4);
   const y = (p: number) => PAD + (1 - (p - (middle - reach)) / (2 * reach)) * (H - 2 * PAD);
   const last = points[points.length - 1];
-  const color = last.price < points[0].price ? "var(--good)" : last.price > points[0].price ? "var(--bad)" : "var(--ink)";
+  const color = last.price < points[0].price ? "var(--good)" : last.price > points[0].price ? "var(--bad)" : "var(--accent)";
   const line = points.map((p, i) => (i ? `H${x(p.t)}V${y(p.price)}` : `M${x(p.t)},${y(p.price)}`)).join("") + `H${x(end)}`;
   const at = hover === null ? null : (points.findLast((p) => p.t <= hover) ?? points[0]);
 
@@ -47,7 +47,7 @@ export function PriceChart({ title, points, now }: { title: string; points: Poin
     <figure>
       <figcaption id={label} className="flex items-baseline justify-between gap-3 text-sm">
         <span className="text-muted">{title}</span>
-        <span className="text-dim">lowest {euro(minimum)}</span>
+        <span className="text-muted">lowest {euro(minimum)}</span>
       </figcaption>
       <div ref={box} className="relative touch-pan-y" onPointerMove={(e) => move(e.clientX)} onPointerDown={(e) => move(e.clientX)} onPointerLeave={() => setHover(null)}>
         <svg width={width} height={H} role="img" aria-label={`${title}: now ${euro(last.price)}, lowest ${euro(minimum)}`} className="block max-w-full">
@@ -55,7 +55,7 @@ export function PriceChart({ title, points, now }: { title: string; points: Poin
           <path d={line} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" />
           {at && hover !== null && (
             <g>
-              <line x1={x(hover)} x2={x(hover)} y1={0} y2={H} stroke="var(--dim)" />
+              <line x1={x(hover)} x2={x(hover)} y1={0} y2={H} stroke="var(--muted)" />
               <circle cx={x(hover)} cy={y(at.price)} r="4" fill={color} stroke="var(--surface)" strokeWidth="2" />
             </g>
           )}
@@ -71,7 +71,7 @@ export function PriceChart({ title, points, now }: { title: string; points: Poin
         <details className="text-sm">
           <summary className="link">As a table</summary>
           <table className="w-full max-w-sm text-left">
-            <thead className="text-dim"><tr><th className="font-normal">Since</th><th className="font-normal">Price</th></tr></thead>
+            <thead className="text-muted"><tr><th className="font-normal">Since</th><th className="font-normal">Price</th></tr></thead>
             <tbody>{points.toReversed().slice(0, 60).map((p) => <tr key={p.t}><td>{stamp(p.t)}</td><td>{euro(p.price)}</td></tr>)}</tbody>
           </table>
         </details>

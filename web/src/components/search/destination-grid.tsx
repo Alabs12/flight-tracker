@@ -1,0 +1,44 @@
+"use client";
+
+import { euroShort, tripDates } from "@/lib/format";
+import type { Destination } from "@/lib/search";
+import { cityOf, type Airports } from "./common";
+
+/** "Everywhere": one card per destination, cheapest first. */
+export function DestinationGrid({ places, airports, limit, onSelect, onMore }: { places: Destination[]; airports: Airports; limit: number; onSelect: (code: string) => void; onMore: () => void }) {
+  return (
+    <>
+      <ul className="grid gap-3 min-[560px]:grid-cols-2 min-[1180px]:grid-cols-3">
+        {places.slice(0, limit).map((p) => {
+          const t = p.best.trip;
+          const stops = t.stops === 0 ? "Direct" : t.stops === 1 ? "1 stop" : `${t.stops} stops`;
+          return (
+            <li key={p.code}>
+              <button type="button" className="card card-hover flex size-full flex-col p-4 text-left" onClick={() => onSelect(p.code)}>
+                <span className="flex w-full items-start justify-between gap-3">
+                  <span className="min-w-0">
+                    <span className="block truncate text-lg font-semibold tracking-tight">{cityOf(airports, p.code)}</span>
+                    <span className="block truncate text-[0.8125rem] text-muted">{airports[p.code]?.country ?? p.code}</span>
+                  </span>
+                  <span className="flex-none text-right">
+                    <span className="block text-xs text-muted">from</span>
+                    <span className={`block text-xl font-bold leading-6 ${p.under ? "text-good" : ""}`}>{euroShort(t.total)}</span>
+                  </span>
+                </span>
+                <span className="mt-4 block w-full border-t border-line pt-3 text-[0.8125rem]">
+                  <span className="block font-medium">{tripDates(t.out_date, t.ret_date)}</span>
+                  <span className="block text-muted">
+                    {stops} from {t.origin}{p.best.separate && ", separate tickets"}
+                    {t.stops > 0 && p.direct !== null && `, direct from ${euroShort(p.direct)}`}
+                  </span>
+                  <span className="block text-muted">{p.n} trip{p.n === 1 ? "" : "s"}</span>
+                </span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+      {places.length > limit && <button type="button" className="btn mt-4 w-full" onClick={onMore}>Show more destinations</button>}
+    </>
+  );
+}

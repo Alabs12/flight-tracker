@@ -17,14 +17,14 @@ export function OriginForms({ origins }: { origins: Origin[] }) {
     <>
       <form action={action}>
         <div className="group-list">
-          <div className="row !min-h-9 text-[0.8125rem] text-dim"><span>Airport</span><span className="grid grid-cols-2 gap-2 text-right"><span className="w-24">After work</span><span className="w-24">Half day</span></span></div>
+          <div className="row !min-h-9 text-[0.8125rem] text-muted"><span>Airport</span><span className="grid grid-cols-2 gap-2"><span className="w-[7.5rem]">After work</span><span className="w-[7.5rem]">Half day</span></span></div>
           {origins.map((o) => (
             <fieldset key={o.iata} className="row">
               <legend className="sr-only">{o.iata}</legend>
-              <span className="min-w-0 truncate text-[0.9375rem]">{o.iata} <span className="text-muted">{o.city}</span></span>
+              <span className="min-w-0 truncate text-[0.9375rem]">{o.iata} <span className="text-muted max-[559px]:hidden">{o.city}</span></span>
               <span className="grid flex-none grid-cols-2 gap-2">
-                <input aria-label={`${o.iata} after work`} className="input !w-24" type="time" name={`after_${o.iata}`} defaultValue={o.after_work} required />
-                <input aria-label={`${o.iata} half day`} className="input !w-24" type="time" name={`half_${o.iata}`} defaultValue={o.half_day} required />
+                <input aria-label={`${o.iata} after work`} className="input !w-[7.5rem] flex-none" type="time" name={`after_${o.iata}`} defaultValue={o.after_work} required />
+                <input aria-label={`${o.iata} half day`} className="input !w-[7.5rem] flex-none" type="time" name={`half_${o.iata}`} defaultValue={o.half_day} required />
               </span>
             </fieldset>
           ))}
@@ -76,27 +76,28 @@ export function SettingsForm({ values }: { values: Record<string, unknown> }) {
   const [state, action, pending] = useActionState(saveSettings, null);
   return (
     <form action={action}>
+      <div className="gap-6 min-[1024px]:columns-2">
       {SETTING_GROUPS.map((g) => (
-        <fieldset key={g.title} className="mb-6">
-          <legend className="mb-2 text-[0.8125rem] text-dim">{g.title}</legend>
+        <fieldset key={g.title} className="mb-6 break-inside-avoid">
+          <legend className="mb-2 text-sm font-semibold">{g.title}</legend>
           <div className="group-list">
             {g.items.map((def) => {
               const id = `s-${def.key}`;
               const text = (
                 <span className="min-w-0">
                   <label htmlFor={id} className="block text-[0.9375rem]">{def.label}</label>
-                  {def.help && <span className="block text-xs text-dim">{def.help}</span>}
+                  {def.help && <span className="block text-xs text-muted">{def.help}</span>}
                 </span>
               );
               const wide = def.type === "json" || def.type === "list";
               return (
-                <div key={def.key} className={wide ? "px-4 py-2" : "row"}>
+                <div key={def.key} className={wide ? "space-y-2 px-4 py-3" : "row"}>
                   {text}
                   {def.type === "switch" ? (
-                    <select id={id} className="input !w-16 flex-none" name={def.key} defaultValue={show(def, values[def.key])}><option value="true">on</option><option value="false">off</option></select>
+                    <select id={id} className="input !w-24 flex-none" name={def.key} defaultValue={show(def, values[def.key])}><option value="true">on</option><option value="false">off</option></select>
                   ) : (
                     <input
-                      id={id} className={`input ${wide ? "!text-left" : "!w-24 flex-none"} ${def.type === "json" ? "!text-sm" : ""}`} type={def.type === "time" ? "time" : "text"}
+                      id={id} className={`input ${wide ? "" : "!w-[7.5rem] flex-none"} ${def.type === "json" ? "!text-sm" : ""}`} type={def.type === "time" ? "time" : "text"}
                       inputMode={def.type === "number" ? "decimal" : undefined} name={def.key} defaultValue={show(def, values[def.key])}
                     />
                   )}
@@ -106,6 +107,7 @@ export function SettingsForm({ values }: { values: Record<string, unknown> }) {
           </div>
         </fieldset>
       ))}
+      </div>
       <div className="flex items-center gap-3"><button className="btn btn-primary" disabled={pending}>Save engine settings</button><Status state={state} /></div>
     </form>
   );

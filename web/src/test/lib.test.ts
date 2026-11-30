@@ -1,8 +1,8 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { cleanUrl } from "@/lib/db";
 import { addDays, monthGrids, todayBerlin, weekday, weekendOf } from "@/lib/dates";
-import { parseFilters, withParams } from "@/lib/filters";
-import { asOf, count, euro, euroShort, priceChange, sourceList, vacation } from "@/lib/format";
+import { parseFilters } from "@/lib/filters";
+import { asOf, count, dayRange, daysOff, duration, euro, euroShort, minuteClock, priceChange, sourceList, tripDates, vacation } from "@/lib/format";
 import { combine, heatStep, mergeSeries } from "@/lib/history";
 import { billedMinutes, monthEstimate } from "@/lib/minutes";
 import { createToken, hashPassword, readToken, safeEqual, verifyPassword } from "@/lib/session";
@@ -97,12 +97,8 @@ describe("filters", () => {
   it("parses and ignores nonsense", () => {
     const f = parseFilters({ origin: ["BSL", "x'; DROP"], nmin: "2", vac: "0,5", max: "abc", date: "2027-02-30x", stops: "direct" });
     expect(f.origins).toEqual(["BSL"]);
-    expect([f.nightsMin, f.maxVacation, f.maxPrice, f.date, f.stops]).toEqual([2, 0.5, null, null, "direct"]);
+    expect([f.nightsMin, f.maxVacation, f.maxPrice, f.date, f.stops]).toEqual([2, 0.5, null, null, [0]]);
     expect(parseFilters({ date: "2027-13-45" }).date).toBeNull();
-  });
-  it("replaces query parameters", () => {
-    expect(withParams({ origin: ["BSL", "SXB"], date: "x" }, { date: null, more: "2" })).toBe("?origin=BSL&origin=SXB&more=2");
-    expect(withParams({}, {})).toBe("?");
   });
 });
 
@@ -169,6 +165,18 @@ describe("format", () => {
   });
 });
 
+describe("search texts", () => {
+  it("formats durations, days off and dates", () => {
+    const plain = (text: string) => text.replaceAll("\u00a0", " ");
+    expect([275, 60, 45, 0].map((m) => plain(duration(m)))).toEqual(["4 h 35 min", "1 h", "45 min", "0 min"]);
+    expect([plain(duration(95, true)), duration(null)]).toEqual(["~1 h 35 min", ""]);
+    expect([daysOff(0), daysOff(0.5), daysOff(1), daysOff(1.5, true)]).toEqual(["No day off", "0.5 day off", "1 day off", "≤ 1.5 days off"]);
+    expect([dayRange("2027-02-05", "2027-02-07"), dayRange("2027-01-29", "2027-02-01")]).toEqual(["5–7 Feb", "29 Jan – 1 Feb"]);
+    expect([tripDates("2027-02-05", "2027-02-07"), tripDates("2027-01-29", "2027-02-01")]).toEqual(["Fri 5 – Sun 7 Feb", "Fri 29 Jan – Mon 1 Feb"]);
+    expect([minuteClock(0), minuteClock(1110), minuteClock(1440)]).toEqual(["00:00", "18:30", "24:00"]);
+  });
+});
+
 describe("German prices", () => {
   const plain = (text: string) => text.replaceAll("\u00a0", " ");
   it("formats money", () => {
@@ -200,6 +208,5 @@ describe("map filter", () => {
   it("reads the chosen place and nothing else", () => {
     expect(parseFilters({ place: "BCN" }).place).toBe("BCN");
     expect([parseFilters({ place: "bcn' OR 1" }).place, parseFilters({}).place]).toEqual([null, null]);
-    expect(withParams({ place: "BCN", max: "80" }, { place: null })).toBe("?max=80");
   });
 });

@@ -76,8 +76,6 @@ Without a field in the app (insert into `app_settings` by SQL if ever needed): `
 At the defaults Neon is awake about 14 minutes an hour: roughly 43 CU-hours a month at 0.25 CU, plus 8 for the app. The laptop adds little
 as long as its runs overlap the idle time.
 
-The theme (dark by default) is switched with the sun or moon icon and kept per browser.
-
 ## People (app → Settings)
 
 The owner logs in with `APP_PASSWORD`. Friends get a name, their own password and Telegram chat id, and see only their own watches.
@@ -104,5 +102,6 @@ A friend finds the chat id the same way (press Start in the bot, then `telegram-
 | Run times (cron, UTC) | `.github/workflows/fetch.yml` |
 | Route candidates for Google | `db/seed/020_routes.sql` |
 | Bag labels | `fetcher/src/flight_tracker/bags.py` |
+| Weights of "Best" | `web/src/lib/search.ts` |
 | Airline names | `telegram.py`, `web/src/lib/format.ts` |
 | Login attempts (10 per 15 minutes), session length (60 days) | `web/src/lib/actions.ts`, `session.ts` |

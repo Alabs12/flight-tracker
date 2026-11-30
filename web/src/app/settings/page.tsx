@@ -1,5 +1,7 @@
-import { Section } from "@/components/hero";
+import { Leave } from "@/components/icons";
+import { PageHead, Section } from "@/components/page-parts";
 import { OriginForms, SettingsForm, UserForm } from "@/components/settings-forms";
+import { logout } from "@/lib/actions";
 import { requireOwner } from "@/lib/auth";
 import { getAppSettings, getOrigins, getUsers } from "@/lib/queries";
 
@@ -10,21 +12,23 @@ export default async function SettingsPage() {
   const [origins, values, users] = await Promise.all([getOrigins(), getAppSettings(), getUsers()]);
   return (
     <>
-      <h1 className="pt-5 text-2xl font-semibold tracking-tight min-[860px]:pt-9">Settings</h1>
-      <Section title="Departure times">
-        <p className="mb-3 text-[0.8125rem] text-muted">Earliest flight you can catch after a full working day (free) and after a half day (costs 0.5 vacation day).</p>
-        <OriginForms origins={origins} />
-      </Section>
-      <Section title="People">
-        <p className="mb-3 text-[0.8125rem] text-muted">Friends log in with their own password, have their own watches and get alerts in their own chat. Leave your own chat id empty to use the TELEGRAM_CHAT_ID secret.</p>
-        <div className="space-y-6">
-          {users.map((u) => <UserForm key={u.id} user={u} />)}
-          <details>
-            <summary className="link">Add a friend</summary>
-            <UserForm user={null} />
-          </details>
-        </div>
-      </Section>
+      <PageHead title="Settings">
+        <form action={logout}><button className="btn btn-sm"><Leave />Log out</button></form>
+      </PageHead>
+      <div className="grid items-start gap-x-6 gap-y-9 min-[1024px]:grid-cols-2">
+        <Section className="" title="Departure times" note="Earliest flight you can catch after a full working day (free) and after a half day (costs 0.5 vacation day).">
+          <OriginForms origins={origins} />
+        </Section>
+        <Section className="" title="People" note="Friends log in with their own password, have their own watches and get alerts in their own chat. Leave your own chat id empty to use the TELEGRAM_CHAT_ID secret.">
+          <div className="space-y-5">
+            {users.map((u) => <UserForm key={u.id} user={u} />)}
+            <details>
+              <summary className="link">Add a friend</summary>
+              <UserForm user={null} />
+            </details>
+          </div>
+        </Section>
+      </div>
       <Section title="Engine"><SettingsForm values={values} /></Section>
     </>
   );

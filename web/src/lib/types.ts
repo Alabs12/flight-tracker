@@ -76,4 +76,4 @@ export type Trip = {
   warnings: string[];
 };
 
-export type Airport = { iata: string; city: string; country: string; country_code: string; lat: number; lon: number };
+export type Airport = { iata: string; city: string; country: string; country_code: string; lat: number; lon: number; tz: string };

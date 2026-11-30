@@ -229,7 +229,7 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 - **Done when:** Ala receives a real alert and the dedupe works.
 
 ### ☑ Phase 3: Web app v1 (Vercel)
-- Next.js + Tailwind, same look as PlanAla. Single-password login (env var, httpOnly cookie, middleware).
+- Next.js + Tailwind, dark flight-search look *(Ala, 2026-11-30, was: same look as PlanAla)*. Single-password login (env var, httpOnly cookie, middleware).
 - Toggle: **Tunisia | Explore**.
 - Tunisia view:
   - Calendar heatmap with the cheapest trip per departure date.

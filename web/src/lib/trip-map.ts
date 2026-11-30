@@ -19,7 +19,7 @@ export function pixels([lon, lat]: LonLat, zoom: number): [number, number] {
 }
 
 /** Destinations whose pills would overlap become one, standing at and showing the cheapest of them. */
-export function clusterPlaces(places: Place[], zoom: number, selected: string | null = null, width = 62, height = 34): Cluster[] {
+export function clusterPlaces(places: Place[], zoom: number, selected: string | null = null, width = 72, height = 36): Cluster[] {
   const out: (Cluster & { px: [number, number] })[] = [];
   for (const p of [...places].sort((a, b) => a.price - b.price || a.code.localeCompare(b.code))) {
     const px = pixels(p.at, zoom);
@@ -86,10 +86,7 @@ export function routePaths(trips: TripLike[], fares: Record<number, FareLike>, a
 type Layer = { id: string; type: string; layout?: Record<string, unknown>; paint?: Record<string, unknown> };
 type Style = { sources: Record<string, unknown>; layers: Layer[] };
 
-const PALETTE = {
-  dark: { land: "#18181a", water: "#000000", border: "#37373b", label: "#77777e" },
-  light: { land: "#f4f4f5", water: "#dedee3", border: "#c3c3c9", label: "#6a6a73" },
-};
+const COLORS = { land: "#1b2230", water: "#0b0f17", border: "#3a475e", label: "#8b95a7" };
 
 /** English names only (one font file instead of twenty) and no dots. */
 function plainName(layout: Record<string, unknown> = {}): Record<string, unknown> {
@@ -97,9 +94,9 @@ function plainName(layout: Record<string, unknown> = {}): Record<string, unknown
   return { ...rest, "text-size": 11, "text-transform": "none", "text-letter-spacing": 0, "text-font": ["Noto Sans Regular"], "text-field": ["coalesce", ["get", "name:en"], ["get", "name_en"], ["get", "name:latin"], ""] };
 }
 
-/** Reduces an OpenFreeMap style to land, water, borders and a few names in the app's greys. */
-export function restyle<T extends Style>(style: T, theme: "dark" | "light"): T {
-  const c = PALETTE[theme];
+/** Reduces an OpenFreeMap style to land, water, borders and a few names in the app's colours. */
+export function restyle<T extends Style>(style: T): T {
+  const c = COLORS;
   const layers = style.layers.flatMap((l): Layer[] => {
     if (l.type === "background") return [{ ...l, paint: { "background-color": c.land } }];
     if (l.id === "water") return [{ ...l, paint: { ...l.paint, "fill-color": c.water } }];
