@@ -1,0 +1,6 @@
+{
+ "url": "https://www.easyjet.com/api/routepricing/v3/searchfares/GetLowestDailyFares?departureAirport=BSL&arrivalAirport=NBE&currency=EUR",
+ "status": 403,
+ "content_type": "text/html",
+ "body": "<HTML><TITLE>Access Denied</TITLE></HTML>"
+}

@@ -298,12 +298,14 @@ class Runner:
         inp = self.plan_input()
         needs = PlanNeeds.from_watches(inp.watches, inp.core_origins)
         targets = self._detail_targets()
+        limit = self.config.google_detail_pages
         if source.breaker.open:
+            limit = self.config.google_fallback_pages
             targets = list(dict.fromkeys([*targets, *self._fallback_targets(needs)]))
             self.result.notes.append("google calendar refused, used result pages")
         # The pages may use a few requests beyond the calendar cap; time is the hard limit.
-        source.http.max_requests = source.requests + self.config.google_detail_pages
-        for origin, dest, day in targets[: self.config.google_detail_pages]:
+        source.http.max_requests = source.requests + limit
+        for origin, dest, day in targets[:limit]:
             if self.elapsed() >= self.config.run_budget_seconds or source.page_breaker.open:
                 break
             hours = sorted(h for h in out_hours(origin, needs, inp.origin_times) if h is not None)
@@ -338,15 +340,29 @@ class Runner:
         return list(targets)
 
     def _fallback_targets(self, needs: PlanNeeds) -> list[tuple[str, str, date]]:
-        """Least recently seen known Tunisia dates, so prices keep moving while the calendar is refused."""
+        """Least recently seen known Tunisia dates, so prices keep moving while the calendar is refused.
+
+        Active routes without any stored fare (cold start) are sampled first: a page for a day
+        without flights names the nearby operating dates.
+        """
+        tunisia = {"o": sorted(needs.tunisia_origins), "x": sorted(needs.tunisia_dests)}
+        empty = self.conn.execute(
+            """SELECT origin, dest FROM routes r WHERE source = 'google' AND status = 'active'
+                 AND ((origin = ANY(%(o)s) AND dest = ANY(%(x)s)) OR (origin = ANY(%(x)s) AND dest = ANY(%(o)s)))
+                 AND NOT EXISTS (SELECT 1 FROM fares f WHERE f.source = 'google' AND f.active AND f.dep_date >= %(t)s
+                                 AND (f.origin, f.dest) = (r.origin, r.dest))
+               ORDER BY 1, 2""",
+            {"t": self.today, **tunisia},
+        ).fetchall()
+        cold = [(r["origin"], r["dest"], self.today + timedelta(days=d)) for d in (17, 38) for r in empty]
         rows = self.conn.execute(
             """SELECT origin, dest, dep_date, min(last_seen) AS seen FROM fares
                WHERE source = 'google' AND stops = 0 AND dep_date BETWEEN %(t)s AND %(t)s::date + %(d)s
                  AND ((origin = ANY(%(o)s) AND dest = ANY(%(x)s)) OR (origin = ANY(%(x)s) AND dest = ANY(%(o)s)))
-               GROUP BY 1, 2, 3 ORDER BY seen, dep_date LIMIT 30""",
-            {"t": self.today, "d": self.config.tier1_days, "o": sorted(needs.tunisia_origins), "x": sorted(needs.tunisia_dests)},
+               GROUP BY origin, dest, dep_date ORDER BY seen, dep_date LIMIT 30""",
+            {"t": self.today, "d": self.config.tier1_days, **tunisia},
         )
-        return [(r["origin"], r["dest"], r["dep_date"]) for r in rows]
+        return cold + [(r["origin"], r["dest"], r["dep_date"]) for r in rows]
 
     # --- trips -----------------------------------------------------------------------------------
 

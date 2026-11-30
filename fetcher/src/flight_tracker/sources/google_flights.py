@@ -224,6 +224,8 @@ class GoogleFlightsSource(Source):
         response = self.http.request("GET", SEARCH_URL, params=query.params())
         found = [i for i in parse_page(response.text) if i.stops <= max_stops and i.dep_date == day]
         connecting = max_stops > 0
+        if not found and not connecting:
+            return self._suggested(origin, dest, day, response.text)
         out = []
         for hour in [None, *(hours or [])]:
             options = [i for i in found if hour is None or i.dep_time.hour >= hour]
@@ -252,6 +254,17 @@ class GoogleFlightsSource(Source):
                 )
             )
         return out
+
+    def _suggested(self, origin: str, dest: str, day: date, html: str) -> list[Fare]:
+        """No flight that day: the page names nearby operating dates with their price."""
+        return [
+            Fare(
+                origin=origin, dest=dest, dep_date=other, price_eur=price, source=self.name, slot=slot_name(None),
+                booking_url=booking_url(origin, dest, other),
+            )
+            for other, price in sorted(suggested_dates(html).items())
+            if other != day
+        ]  # fmt: skip
 
     def fetch_oneway(self, origin: str, dest: str, date_from: date, date_to: date) -> list[Fare]:
         out: list[Fare] = []

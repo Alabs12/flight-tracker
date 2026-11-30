@@ -65,12 +65,13 @@ class AppConfig(BaseModel):
     # --- budget and politeness ---
     run_budget_seconds: int = 540
     source_shares: dict[str, float] = {"google": 0.45, "ryanair": 0.30, "wizz": 0.25}
-    max_requests: dict[str, int] = {"google": 40, "ryanair": 120, "wizz": 80}
+    max_requests: dict[str, int] = {"google": 35, "ryanair": 120, "wizz": 80}
     google_detail_pages: int = 10
+    google_fallback_pages: int = 25  # result pages per run while the calendar is refused
     pacing_seconds: dict[str, tuple[float, float]] = {
         "ryanair": (1.0, 3.0),
         "wizz": (1.0, 3.0),
-        "google": (3.0, 6.0),
+        "google": (4.0, 8.0),
     }
     breaker_threshold: int = 4
     expensive_route_factor: float = 1.5  # routes whose best trip is above factor x max price ...
