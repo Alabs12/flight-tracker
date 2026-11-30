@@ -1,0 +1,166 @@
+import "server-only";
+import { cache } from "react";
+import { sql } from "./db";
+import type { Filters } from "./filters";
+import type { Airport, Fare, Trip, Watch } from "./types";
+
+const watchColumns = () => sql()`
+  id, name, mode, origins, dests, date_from::text, date_to::text, nights_min, nights_max, patterns,
+  max_vacation_days::float8, max_price_eur::float8, max_price_by_origin, max_stops, max_stopover_hours,
+  interesting_dests, alerts_enabled, active`;
+
+export async function getWatches(userId: number, mode?: Watch["mode"]): Promise<Watch[]> {
+  return sql()<Watch[]>`
+    SELECT ${watchColumns()} FROM watches
+    WHERE owner = ${userId} ${mode ? sql()`AND mode = ${mode} AND active` : sql()``} ORDER BY mode DESC, id`;
+}
+
+export async function getWatch(userId: number, id: number): Promise<Watch | null> {
+  const [row] = await sql()<Watch[]>`SELECT ${watchColumns()} FROM watches WHERE owner = ${userId} AND id = ${id}`;
+  return row ?? null;
+}
+
+export const getAirports = cache(async (): Promise<Record<string, Airport>> => {
+  const rows = await sql()<Airport[]>`SELECT iata, city, country, country_code, lat, lon FROM airports`;
+  return Object.fromEntries(rows.map((r) => [r.iata, r]));
+});
+
+export async function getOrigins(): Promise<{ iata: string; city: string; origin_group: string; after_work: string; half_day: string }[]> {
+  return sql()`
+    SELECT a.iata, a.city, COALESCE(a.origin_group, 'core') AS origin_group,
+           to_char(s.after_work_dep, 'HH24:MI') AS after_work, to_char(s.half_day_dep, 'HH24:MI') AS half_day
+    FROM origin_settings s JOIN airports a USING (iata) ORDER BY origin_group, a.iata`;
+}
+
+function conditions(watchId: number, f: Filters, skip: { date?: boolean; price?: boolean } = {}) {
+  const s = sql();
+  return s`
+    t.watch_id = ${watchId} AND t.out_date >= (now() AT TIME ZONE 'Europe/Berlin')::date
+    ${f.origins.length ? s`AND t.origin = ANY(${f.origins}) AND t.return_to = ANY(${f.origins})` : s``}
+    ${f.dests.length ? s`AND (t.dest_in = ANY(${f.dests}) OR t.dest_out = ANY(${f.dests}))` : s``}
+    ${f.countries.length ? s`AND t.dest_in IN (SELECT iata FROM airports WHERE country_code = ANY(${f.countries}))` : s``}
+    ${f.patterns.length ? s`AND t.pattern = ANY(${f.patterns})` : s``}
+    ${f.nightsMin !== null ? s`AND t.nights >= ${f.nightsMin}` : s``}
+    ${f.nightsMax !== null ? s`AND t.nights <= ${f.nightsMax}` : s``}
+    ${f.maxVacation !== null ? s`AND t.vacation_days <= ${f.maxVacation}` : s``}
+    ${f.maxPrice !== null && !skip.price ? s`AND t.total_eur <= ${f.maxPrice}` : s``}
+    ${f.stops === "direct" ? s`AND t.stops = 0` : s``}
+    ${f.date && !skip.date ? s`AND t.out_date = ${f.date}` : s``}`;
+}
+
+const tripColumns = () => sql()`
+  t.watch_id, t.trip_key, t.vacation_days::float8, t.vacation_estimated, t.origin, t.dest_in, t.dest_out, t.return_to,
+  t.out_date::text, t.ret_date::text, t.nights, t.pattern, t.total_eur::float8 AS total,
+  t.max_allowed_eur::float8 AS max_allowed, t.open_jaw, t.self_transfer, t.stops,
+  t.out_fare_ids::int[] AS out_ids, t.ret_fare_ids::int[] AS ret_ids, t.warnings`;
+
+export async function getTrips(watchId: number, f: Filters, limit: number): Promise<{ trips: Trip[]; total: number }> {
+  const where = conditions(watchId, f);
+  const [trips, [count]] = await Promise.all([
+    sql()<Trip[]>`SELECT ${tripColumns()} FROM trip_cache t WHERE ${where} ORDER BY t.total_eur, t.vacation_days, t.out_date LIMIT ${limit}`,
+    sql()`SELECT count(*)::int AS n FROM trip_cache t WHERE ${conditions(watchId, f)}`,
+  ]);
+  return { trips, total: count.n };
+}
+
+export async function getHeatmap(watchId: number, f: Filters): Promise<{ date: string; price: number; n: number }[]> {
+  return sql()`
+    SELECT t.out_date::text AS date, min(t.total_eur)::float8 AS price, count(*)::int AS n
+    FROM trip_cache t WHERE ${conditions(watchId, f, { date: true, price: true })} GROUP BY 1 ORDER BY 1`;
+}
+
+/** Cheapest trip per destination, for the map. */
+export async function getDestinations(watchId: number, f: Filters): Promise<{ dest: string; price: number; n: number }[]> {
+  return sql()`
+    SELECT t.dest_in AS dest, min(t.total_eur)::float8 AS price, count(*)::int AS n
+    FROM trip_cache t WHERE ${conditions(watchId, f)} GROUP BY 1 ORDER BY 2`;
+}
+
+export async function getTripOptions(watchId: number): Promise<{ patterns: string[]; countries: { code: string; name: string }[] }> {
+  const [patterns, countries] = await Promise.all([
+    sql()`SELECT DISTINCT pattern FROM trip_cache WHERE watch_id = ${watchId} AND pattern <> '' ORDER BY 1`,
+    sql()`SELECT DISTINCT a.country_code AS code, a.country AS name FROM trip_cache t JOIN airports a ON a.iata = t.dest_in
+          WHERE t.watch_id = ${watchId} ORDER BY 2`,
+  ]);
+  return { patterns: patterns.map((r) => r.pattern), countries: countries.map((r) => ({ code: r.code, name: r.name })) };
+}
+
+export async function getFares(ids: number[]): Promise<Record<number, Fare>> {
+  if (!ids.length) return {};
+  const rows = await sql()<Fare[]>`
+    SELECT id::int, origin, dest, dep_date::text, dep_time::text, dep_not_before::text, arr_date::text, arr_time::text,
+           arr_estimated, carrier, flight_no, stops, via, price_eur::float8 AS price, bag_label, source, booking_url, last_seen
+    FROM fares WHERE id = ANY(${[...new Set(ids)]}::bigint[])`;
+  return Object.fromEntries(rows.map((r) => [r.id, r]));
+}
+
+export async function getTripVariants(userId: number, watchId: number, key: string): Promise<Trip[]> {
+  return sql()<Trip[]>`
+    SELECT ${tripColumns()} FROM trip_cache t JOIN watches w ON w.id = t.watch_id
+    WHERE w.owner = ${userId} AND t.watch_id = ${watchId} AND t.trip_key = ${key} ORDER BY t.total_eur`;
+}
+
+export async function getHistory(ids: number[]): Promise<Record<number, { t: number; price: number }[]>> {
+  const rows = await sql()`
+    SELECT fare_id::int AS id, seen_at, price_eur::float8 AS price FROM fare_history
+    WHERE fare_id = ANY(${ids}::bigint[]) ORDER BY seen_at`;
+  const out: Record<number, { t: number; price: number }[]> = {};
+  for (const r of rows) (out[r.id] ??= []).push({ t: new Date(r.seen_at).getTime(), price: r.price });
+  return out;
+}
+
+export async function getAlertsFor(watchId: number, key: string): Promise<{ reason: string; price: number; sent_at: Date }[]> {
+  return sql()`
+    SELECT reason, price_eur::float8 AS price, sent_at FROM alerts_sent
+    WHERE watch_id = ${watchId} AND trip_key = ${key} ORDER BY sent_at DESC LIMIT 10`;
+}
+
+export async function getLastRun(): Promise<{ finished_at: Date | null; status: string } | null> {
+  const [row] = await sql()`SELECT finished_at, status FROM runs WHERE source = 'total' ORDER BY started_at DESC LIMIT 1`;
+  return row ? { finished_at: row.finished_at, status: row.status } : null;
+}
+
+export async function getAppSettings(): Promise<Record<string, unknown>> {
+  const rows = await sql()`SELECT key, value FROM app_settings`;
+  return Object.fromEntries(rows.map((r) => [r.key, r.value]));
+}
+
+export type Run = {
+  id: number; run_group: string; kind: string; trigger: string; source: string; started_at: Date; finished_at: Date | null;
+  status: string; requests: number; errors: number; tasks_done: number; tasks_due: number; fares_seen: number;
+  fares_changed: number; alerts: number; notes: string;
+};
+
+export async function getRuns(groups: number): Promise<Run[]> {
+  return sql()<Run[]>`
+    SELECT id::int, run_group::text, kind, trigger, source, started_at, finished_at, status, requests, errors, tasks_done, tasks_due,
+           fares_seen, fares_changed, alerts, notes
+    FROM runs WHERE run_group IN (SELECT run_group FROM runs WHERE source = 'total' ORDER BY started_at DESC LIMIT ${groups})
+    ORDER BY started_at DESC, id`;
+}
+
+export async function getMonthRuns(): Promise<{ startedAt: Date; finishedAt: Date | null }[]> {
+  return sql()`
+    SELECT started_at AS "startedAt", finished_at AS "finishedAt" FROM runs
+    WHERE source = 'total' AND trigger IN ('schedule', 'workflow_dispatch') AND started_at >= date_trunc('month', now())`;
+}
+
+export async function getSourceHealth(): Promise<{ source: string; fail_streak: number; last_ok_at: Date | null; last_error: string }[]> {
+  return sql()`SELECT source, fail_streak, last_ok_at, last_error FROM source_health ORDER BY source`;
+}
+
+export async function getDbStats(): Promise<{ mb: number; fares: number; history: number; routes: number; activeRoutes: number }> {
+  const [row] = await sql()`
+    SELECT (pg_database_size(current_database()) / 1048576.0)::float8 AS mb,
+           (SELECT count(*)::int FROM fares WHERE active AND dep_date >= current_date) AS fares,
+           (SELECT count(*)::int FROM fare_history) AS history,
+           (SELECT count(*)::int FROM routes) AS routes,
+           (SELECT count(*)::int FROM routes WHERE status = 'active') AS "activeRoutes"`;
+  return { mb: row.mb, fares: row.fares, history: row.history, routes: row.routes, activeRoutes: row.activeRoutes };
+}
+
+export async function getUsers(): Promise<{ id: number; name: string; chat: string | null; isOwner: boolean; active: boolean; hasPassword: boolean }[]> {
+  return sql()`
+    SELECT id, name, telegram_chat_id AS chat, is_owner AS "isOwner", active, password_hash IS NOT NULL AS "hasPassword"
+    FROM users ORDER BY id`;
+}

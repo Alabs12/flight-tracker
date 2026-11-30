@@ -1,0 +1,153 @@
+import { beforeAll, describe, expect, it } from "vitest";
+import { cleanUrl } from "@/lib/db";
+import { addDays, monthGrids, todayBerlin, weekday, weekendOf } from "@/lib/dates";
+import { parseFilters, withParams } from "@/lib/filters";
+import { euro, vacation } from "@/lib/format";
+import { combine, heatStep } from "@/lib/history";
+import { billedMinutes, monthEstimate } from "@/lib/minutes";
+import { createToken, hashPassword, readToken, safeEqual, verifyPassword } from "@/lib/session";
+import { parseSetting, SETTINGS } from "@/lib/settings";
+import { newWatch, watchSchema } from "@/lib/watch-schema";
+
+beforeAll(() => {
+  process.env.AUTH_SECRET = "x".repeat(40);
+});
+
+describe("session", () => {
+  it("round-trips and expires", () => {
+    const token = createToken(7, 1000);
+    expect(readToken(token, 2000)?.userId).toBe(7);
+    expect(readToken(token, 1000 + 61 * 86_400_000)).toBeNull();
+  });
+  it("rejects anything tampered with", () => {
+    const token = createToken(1);
+    const [body, mac] = token.split(".");
+    const forged = Buffer.from(JSON.stringify({ u: 2, e: Date.now() + 1e9 })).toString("base64url");
+    for (const bad of [`${forged}.${mac}`, body, `${body}.`, `${token}.x`, `${body}.${mac.slice(1)}`, "", undefined]) expect(readToken(bad)).toBeNull();
+    process.env.AUTH_SECRET = "y".repeat(40);
+    expect(readToken(token)).toBeNull();
+    process.env.AUTH_SECRET = "x".repeat(40);
+  });
+  it("refuses a weak secret", () => {
+    process.env.AUTH_SECRET = "short";
+    expect(() => createToken(1)).toThrow(/32/);
+    process.env.AUTH_SECRET = "x".repeat(40);
+  });
+  it("hashes passwords with a salt", () => {
+    const a = hashPassword("correct horse");
+    expect(a).not.toBe(hashPassword("correct horse"));
+    expect(verifyPassword("correct horse", a)).toBe(true);
+    expect(verifyPassword("wrong", a)).toBe(false);
+    expect(verifyPassword("x", "garbage")).toBe(false);
+    expect(safeEqual("a", "a") && !safeEqual("a", "ab")).toBe(true);
+  });
+});
+
+describe("database url", () => {
+  it("drops what postgres.js cannot handle", () => {
+    const url = cleanUrl("postgresql://u:p%40ss@ep-x-pooler.eu.neon.tech/db?sslmode=require&channel_binding=require");
+    expect(url).not.toContain("channel_binding");
+    expect(url).toContain("sslmode=require");
+    expect(url).toContain("p%40ss");
+  });
+});
+
+describe("price history", () => {
+  it("adds up step functions from the moment all legs exist", () => {
+    const a = [{ t: 1, price: 50 }, { t: 5, price: 30 }];
+    const b = [{ t: 3, price: 60 }, { t: 5, price: 80 }, { t: 9, price: 10 }];
+    expect(combine([a, b])).toEqual([{ t: 3, price: 110 }, { t: 9, price: 40 }]);
+    expect(combine([a, []])).toEqual([]);
+  });
+  it("ranks heat steps by price, cheapest strongest", () => {
+    const sorted = [10, 20, 30, 40, 50];
+    expect(sorted.map((p) => heatStep(p, sorted))).toEqual([4, 3, 2, 1, 0]);
+    expect(heatStep(10, [10])).toBe(4);
+    expect(heatStep(10, [10, 10])).toBe(4);
+  });
+});
+
+describe("dates", () => {
+  it("knows weekdays and weekends", () => {
+    expect(weekday("2027-02-07")).toBe(7);
+    for (const d of ["2027-02-04", "2027-02-05", "2027-02-06", "2027-02-07"]) expect(weekendOf(d)).toBe("2027-02-05");
+    expect(addDays("2027-02-28", 1)).toBe("2027-03-01");
+  });
+  it("uses Berlin time for today", () => {
+    expect(todayBerlin(new Date("2026-12-31T23:30:00Z"))).toBe("2027-01-01");
+  });
+  it("builds Monday-first months", () => {
+    const [feb, mar] = monthGrids("2027-02-15", 2);
+    expect(feb.cells.slice(0, 2)).toEqual(["2027-02-01", "2027-02-02"]);
+    expect(mar.cells).toHaveLength(31);
+    expect(monthGrids("2027-05-01", 1)[0].cells.indexOf("2027-05-01")).toBe(5);
+  });
+});
+
+describe("filters", () => {
+  it("parses and ignores nonsense", () => {
+    const f = parseFilters({ origin: ["BSL", "x'; DROP"], nmin: "2", vac: "0,5", max: "abc", date: "2027-02-30x", stops: "direct" });
+    expect(f.origins).toEqual(["BSL"]);
+    expect([f.nightsMin, f.maxVacation, f.maxPrice, f.date, f.stops]).toEqual([2, 0.5, null, null, "direct"]);
+    expect(parseFilters({ date: "2027-13-45" }).date).toBeNull();
+  });
+  it("replaces query parameters", () => {
+    expect(withParams({ origin: ["BSL", "SXB"], date: "x" }, { date: null, more: "2" })).toBe("?origin=BSL&origin=SXB&more=2");
+    expect(withParams({}, {})).toBe("?");
+  });
+});
+
+describe("actions minutes", () => {
+  const run = (start: string, secs: number) => ({ startedAt: new Date(start), finishedAt: new Date(Date.parse(start) + secs * 1000) });
+  it("rounds every job up", () => {
+    expect(billedMinutes(run("2026-12-01T05:17:00Z", 540), 75)).toBe(11);
+    expect(billedMinutes({ startedAt: new Date(), finishedAt: null }, 75)).toBe(2);
+  });
+  it("projects the month", () => {
+    const runs = Array.from({ length: 40 }, (_, i) => run(new Date(Date.UTC(2026, 11, 1) + i * 6 * 3_600_000).toISOString(), 540));
+    const e = monthEstimate(runs, 75, new Date("2026-12-11T00:00:00Z"));
+    expect(e.used).toBe(440);
+    expect(e.projected).toBeCloseTo(440 + 44 * 21, -1);
+    expect(monthEstimate([], 75, new Date())).toEqual({ used: 0, projected: 0 });
+  });
+});
+
+describe("settings", () => {
+  const def = (key: string) => SETTINGS.find((s) => s.key === key)!;
+  it("accepts good values", () => {
+    expect(parseSetting(def("alert_redrop_eur"), "7,5")).toBe(7.5);
+    expect(parseSetting(def("hubs"), "stn, bgy")).toEqual(["STN", "BGY"]);
+    expect(parseSetting(def("disabled_sources"), "")).toEqual([]);
+    expect(parseSetting(def("pacing_seconds"), '{"google":[5,9]}')).toEqual({ google: [5, 9] });
+  });
+  it("rejects bad ones", () => {
+    for (const [key, value] of [["run_budget_seconds", "5000"], ["alert_top_n", ""], ["half_day_return_arrival", "25:00"], ["hubs", "LONDON"], ["disabled_sources", "kiwi"],
+      ["pacing_seconds", '{"google":[0,0]}'], ["max_requests", '{"kiwi":1}'], ["max_requests", "[]"], ["max_requests", "{"]] as const)
+      expect(() => parseSetting(def(key), value), `${key}=${value}`).toThrow();
+  });
+  it("every default is valid", () => {
+    for (const s of SETTINGS) {
+      const text = s.type === "list" ? (s.fallback as string[]).join(",") : s.type === "json" ? JSON.stringify(s.fallback) : String(s.fallback);
+      expect(parseSetting(s, text)).toEqual(s.fallback);
+    }
+  });
+});
+
+describe("watch validation", () => {
+  it("accepts the defaults", () => {
+    expect(watchSchema.safeParse(newWatch("tunisia")).success).toBe(true);
+    expect(watchSchema.safeParse(newWatch("explore")).success).toBe(true);
+  });
+  it("keeps the fixed decisions", () => {
+    const t = newWatch("tunisia");
+    for (const bad of [{ dests: ["DJE"] }, { max_stops: 1 }, { dests: [] }, { nights_min: 6 }, { max_vacation_days: 0.3 }, { origins: [] }, { max_price_eur: 0 }])
+      expect(watchSchema.safeParse({ ...t, ...bad }).success, JSON.stringify(bad)).toBe(false);
+  });
+});
+
+describe("format", () => {
+  it("formats money and days", () => {
+    expect([euro(46.64), euro(120), euro(120.4), euro(47)]).toEqual(["€46.64", "€120", "€120", "€47"]);
+    expect([vacation(0), vacation(0.5), vacation(1), vacation(1, true)]).toEqual(["0 days", "0.5 days", "1 day", "≤ 1 day"]);
+  });
+});
