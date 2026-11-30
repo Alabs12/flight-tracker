@@ -5,13 +5,15 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import httpx
+import psycopg
 
 from . import db
 from .alerts import Alert, dedupe, evaluate, split_top
@@ -24,7 +26,10 @@ from .planner import PlanInput, Task, due_tasks, out_hours
 from .sources import FETCH_ORDER, build_sources
 from .sources.base import Source
 from .sources.google_flights import GoogleFlightsSource
+from .sources.kiwi import KiwiSource
 from .sources.ryanair import RyanairSource
+from .sources.tunisair import TunisairSource
+from .sources.volotea import VoloteaSource
 from .sources.wizz import WizzSource
 from .telegram import Telegram, TelegramError, alert_buttons, format_alert, format_summary
 from .trips import EngineContext, Trip, build_trips
@@ -32,6 +37,8 @@ from .trips import EngineContext, Trip, build_trips
 log = logging.getLogger(__name__)
 BERLIN = ZoneInfo("Europe/Berlin")
 DETAIL_RESERVE_S = 60  # kept free inside the budget for Google detail pages
+LEASE_BATCH = 5
+RESULTS_LOCK_S = 180
 
 
 @dataclass
@@ -76,6 +83,9 @@ class Runner:
         clock: Callable[[], float] = time.monotonic,
         budget: int | None = None,
         config: AppConfig | None = None,
+        only: Sequence[str] | None = None,
+        interval_min: int | None = None,
+        should_stop: Callable[[], bool] = lambda: False,
     ) -> None:
         self.conn = conn
         self.env = env
@@ -90,6 +100,12 @@ class Runner:
         self.airports: dict[str, AirportInfo] = db.load_airports(conn)
         self.telegram = telegram or (Telegram(env.telegram_bot_token) if env.telegram_bot_token else None)
         self.result = RunResult()
+        self.group = uuid.uuid4()
+        self.owner = f"{env.worker}:{self.group}"  # of task leases
+        self.interval_min = interval_min
+        self.should_stop = should_stop
+        self.names = [n for n in FETCH_ORDER if (only is None or n in only) and n not in self.config.disabled_sources]
+        self._plan: PlanInput | None = None
 
     @property
     def now(self) -> datetime:
@@ -106,21 +122,28 @@ class Runner:
     # --- whole run -------------------------------------------------------------------------------
 
     def run(self, kind: str = "fetch") -> RunResult:
-        group = uuid.uuid4()
-        total_id = db.start_run(self.conn, group, kind, self.env.trigger, "total", self.now)
+        total_id = db.start_run(self.conn, self.group, kind, self.env.trigger, "total", self.now, self.env.worker)
+        self._heartbeat()
         requests = errors = 0
         try:
+            if kind == "fetch" and self._neon_says_stop():
+                db.finish_run(self.conn, total_id, "skipped", self.elapsed(), notes="; ".join(self.result.notes)[:400])
+                self._heartbeat("skipped")
+                return self.result
             if kind == "fetch":
                 sources = build_sources(self.config, self.airports, self._fx(), transport=self.transport, sleep=self.sleep)
                 try:
                     self._fetch_all(sources)
-                    self._enrich(sources["google"])
+                    if "google" in self.result.stats:
+                        self._enrich(sources["google"])
                 finally:
-                    for name in FETCH_ORDER:
+                    with suppress(psycopg.OperationalError):
+                        db.release_leases(self.conn, self.owner)
+                    for name in self.names:
                         stats = self.result.stats.get(name, SourceStats())
                         requests += sources[name].requests
                         errors += stats.failed
-                        run_id = db.start_run(self.conn, group, kind, self.env.trigger, name, self.now)
+                        run_id = db.start_run(self.conn, self.group, kind, self.env.trigger, name, self.now, self.env.worker)
                         db.finish_run(
                             self.conn, run_id, stats.status, stats.seconds, requests=sources[name].requests, errors=stats.failed,
                             tasks_done=stats.done, tasks_due=stats.due, fares_seen=stats.seen, fares_changed=stats.changed,
@@ -131,12 +154,21 @@ class Runner:
                 db.refresh_routes_from_fares(self.conn, self.now)
                 db.snapshot_medians(self.conn, self.now)
                 self._health()
-            trips = self._compute_trips()
-            self._alert(trips)
+            # Two runs may end together: the second waits, then sees the alerts of the first as sent.
+            if db.wait_lock(self.conn, "results", RESULTS_LOCK_S):
+                try:
+                    self._alert(self._compute_trips())
+                finally:
+                    with suppress(psycopg.OperationalError):
+                        db.unlock(self.conn, "results")
+            else:
+                self.result.notes.append("trips are being rebuilt by another run")
         except Exception as exc:
-            db.finish_run(
-                self.conn, total_id, "failed", self.elapsed(), requests=requests, errors=errors + 1, notes=f"{type(exc).__name__}: {exc}"[:400]
-            )
+            with suppress(psycopg.Error):
+                db.finish_run(
+                    self.conn, total_id, "failed", self.elapsed(), requests=requests, errors=errors + 1, notes=f"{type(exc).__name__}: {exc}"[:400]
+                )  # fmt: skip
+                self._heartbeat("failed")
             raise
         every = self.result.stats.values()
         if any(s.status == "failed" for s in every) and not any(s.done for s in every):
@@ -148,7 +180,34 @@ class Runner:
             tasks_done=sum(s.done for s in every), tasks_due=sum(s.due for s in every), fares_seen=sum(s.seen for s in every),
             fares_changed=sum(s.changed for s in every), alerts=self.result.alerts_sent, notes="; ".join(self.result.notes)[:400],
         )  # fmt: skip
+        self._heartbeat(status)
         return self.result
+
+    def _heartbeat(self, status: str | None = None) -> None:
+        kind = self.env.worker if self.env.worker in ("github", "local") else "worker"
+        db.heartbeat(self.conn, self.env.worker, kind, self.names, self.interval_min, self.now, status)
+
+    def _neon_says_stop(self) -> bool:
+        """Neon's free plan switches the database off when its compute hours are gone; stop before that."""
+        c = self.config
+        if c.neon_cu_hours <= 0:
+            return False
+        used, projected = db.neon_estimate(self.conn, c, self.now)
+        over = c.neon_guard and projected >= c.neon_cu_hours * c.neon_skip_pct / 100
+        event = db.update_source_health(self.conn, "neon", not over, f"projected {projected:.0f} of {c.neon_cu_hours:.0f} CU-hours", self.now, 1)
+        if event:
+            text = (
+                f"🗄 Neon: about {projected:.0f} of {c.neon_cu_hours:.0f} CU-hours this month at the current pace ({used:.0f} used). "
+                "Runs are skipped until the estimate falls."
+                if event == "down"
+                else "🟢 Neon estimate is fine again, runs continue."
+            )
+            if self._notify_owner(text):
+                db.set_health_alerted(self.conn, "neon", event == "down")
+        if over:
+            self.result.notes.append(f"skipped: Neon estimate {projected:.0f} of {c.neon_cu_hours:.0f} CU-hours")
+            log.warning(self.result.notes[-1])
+        return over
 
     def _fx(self) -> Fx:
         rates, updated = db.load_fx(self.conn)
@@ -161,28 +220,51 @@ class Runner:
 
     # --- fetching --------------------------------------------------------------------------------
 
-    def plan_input(self) -> PlanInput:
-        core = {r["iata"] for r in self.conn.execute("SELECT iata FROM airports WHERE origin_group = 'core'")}
-        return PlanInput(
-            today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
-            origin_times=db.load_origin_times(self.conn), core_origins=core,
-            cheapest=db.cheapest_by_route(self.conn, self.today), state=db.load_fetch_state(self.conn),
-        )  # fmt: skip
+    def plan_input(self, fresh: bool = False) -> PlanInput:
+        """Loaded once per run and again after a discovery: it is the largest read from the database."""
+        if self._plan is None or fresh:
+            core = {r["iata"] for r in self.conn.execute("SELECT iata FROM airports WHERE origin_group = 'core'")}
+            direct, connecting = db.cheapest_by_route(self.conn, self.today)
+            self._plan = PlanInput(
+                today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
+                origin_times=db.load_origin_times(self.conn), core_origins=core, cheapest=direct, connecting=connecting,
+                state=db.load_fetch_state(self.conn),
+            )  # fmt: skip
+        return self._plan
+
+    @contextmanager
+    def _exclusive(self, name: str) -> Iterator[bool]:
+        """No two runs talk to the same source at the same time, wherever they run."""
+        got = db.try_lock(self.conn, f"source:{name}")
+        try:
+            yield got
+        finally:
+            if got:
+                with suppress(psycopg.OperationalError):
+                    db.unlock(self.conn, f"source:{name}")
 
     def _fetch_all(self, sources: dict[str, Source]) -> None:
         """One source at a time. Unused time of one source goes to the next ones."""
         budget = self.config.run_budget_seconds - DETAIL_RESERVE_S
-        used_share = 0.0
-        for name in FETCH_ORDER:
+        shares = {n: self.config.source_shares.get(n, 0.1) for n in self.names}
+        whole, used_share = sum(shares.values()) or 1.0, 0.0
+        for name in self.names:
             stats = self.result.stats.setdefault(name, SourceStats())
-            used_share += self.config.source_shares.get(name, 0.25)
+            used_share += shares[name] / whole
             deadline = budget * min(1.0, used_share)
             began = self.clock()
             try:
-                self._discover(sources[name], stats, deadline)
-                self._fetch_source(sources[name], stats, deadline)
-                if name == "google":
-                    self._fallback(sources[name], stats, deadline)
+                with self._exclusive(name) as free:
+                    if not free:
+                        self.result.notes.append(f"{name} is busy in another run")
+                        log.info(self.result.notes[-1])
+                        continue
+                    self._discover(sources[name], stats, deadline)
+                    self._fetch_source(sources[name], stats, deadline)
+                    if name == "google":
+                        self._fallback(sources[name], stats, deadline)
+            except psycopg.OperationalError:
+                raise  # the database is gone (laptop asleep, Neon suspended): nothing can be stored any more
             except Exception as exc:  # one broken source never fails the run
                 log.exception("source %s crashed", name)
                 stats.failed += 1
@@ -202,7 +284,9 @@ class Runner:
 
     def _discover(self, source: Source, stats: SourceStats, deadline: float) -> None:
         tasks = [t for t in due_tasks(self.plan_input()) if t.source == source.name and t.kind == "discover"]
-        self._work(source, tasks, stats, deadline)
+        if tasks:
+            self._work(source, tasks, stats, deadline)
+            self.plan_input(fresh=True)
 
     def _fetch_source(self, source: Source, stats: SourceStats, deadline: float) -> None:
         tasks = [t for t in due_tasks(self.plan_input()) if t.source == source.name and t.kind != "discover"]
@@ -210,19 +294,44 @@ class Runner:
 
     def _work(self, source: Source, tasks: list[Task], stats: SourceStats, deadline: float) -> None:
         stats.due += len(tasks)
-        for task in tasks:
-            if self.elapsed() >= deadline:
-                log.info("%s: time share used up", source.name)
-                return
-            if source.breaker.open:
-                stats.last_error = stats.last_error or source.breaker.reason
-                log.warning("%s: circuit open (%s)", source.name, source.breaker.reason)
-                return
+        try:
+            for start in range(0, len(tasks), LEASE_BATCH):
+                batch = tasks[start : start + LEASE_BATCH]
+                if not self._may_go_on(source, stats, deadline) or not self._work_batch(source, batch, stats, deadline):
+                    return
+        finally:
+            with suppress(psycopg.OperationalError):
+                db.release_leases(self.conn, self.owner)
+
+    def _may_go_on(self, source: Source, stats: SourceStats, deadline: float) -> bool:
+        if self.should_stop():
+            return False
+        if self.elapsed() >= deadline:
+            log.info("%s: time share used up", source.name)
+            return False
+        if source.breaker.open:
+            stats.last_error = stats.last_error or source.breaker.reason
+            log.warning("%s: circuit open (%s)", source.name, source.breaker.reason)
+            return False
+        return True
+
+    def _work_batch(self, source: Source, batch: list[Task], stats: SourceStats, deadline: float) -> bool:
+        """False = stop with this source for now."""
+        state = self.plan_input().state
+        mine = db.lease_tasks(
+            self.conn, [(t.key, (state.get(t.key) or {}).get("last_ok_at")) for t in batch], self.owner, self.now, self.config.lease_minutes
+        )  # fmt: skip
+        for task in batch:
+            if task.key not in mine:
+                stats.due -= 1  # done or in work somewhere else
+                continue
+            if not self._may_go_on(source, stats, deadline):
+                return False
             try:
                 seen, changed = self.execute(source, task)
             except BudgetExceeded:
                 log.info("%s: request cap reached", source.name)
-                return
+                return False
             except SourceError as exc:
                 source.breaker.error(exc)
                 stats.failed += 1
@@ -243,6 +352,7 @@ class Runner:
             stats.seen += seen
             stats.changed += changed
             db.save_fetch_state(self.conn, task.key, self.now, ok=True, count=seen)
+        return True
 
     def execute(self, source: Source, task: Task) -> tuple[int, int]:
         """Runs one task: request, retire contradicted fares, store. Returns (seen, changed)."""
@@ -251,6 +361,27 @@ class Runner:
             found = source.discover_routes(a["origin"])
             db.save_discovery(self.conn, source.name, a["origin"], found.routes, found.stations, self.now)
             return 0, 0
+
+        if task.kind in ("kiwi_tunisia", "kiwi_out", "kiwi_back"):
+            assert isinstance(source, KiwiSource)
+            return self._execute_kiwi(source, task)
+
+        if task.kind == "tunisair_month":
+            assert isinstance(source, TunisairSource)
+            return db.upsert_fares(self.conn, source.fetch_oneway(a["origin"], a["dest"], a["date_from"], a["date_to"]), self.now)
+
+        if task.kind == "volotea_pair":
+            assert isinstance(source, VoloteaSource)
+            wanted = []
+            for (o, d), fares, dows in zip(
+                ((a["origin"], a["dest"]), (a["dest"], a["origin"])),
+                source.fetch_pair(a["origin"], a["dest"]),
+                (a["out_dows"], a["ret_dows"]),
+                strict=True,
+            ):
+                db.retire_missing(self.conn, source.name, o, d, self.today, self.today + timedelta(days=self.config.horizon_days), fares)
+                wanted += [f for f in fares if f.dep_date >= self.today and f.dep_date.isoweekday() in dows and f.price_eur <= a["max_price"]]
+            return db.upsert_fares(self.conn, wanted, self.now)
 
         if task.kind == "google_calendar":
             assert isinstance(source, GoogleFlightsSource)
@@ -289,11 +420,35 @@ class Runner:
             fares = source.fetch_hub_pairs(a["hub"], a["out_from"], a["out_to"], a["in_from"], a["in_to"], a["max_price"])
         return db.upsert_fares(self.conn, fares, self.now)
 
+    def _execute_kiwi(self, source: KiwiSource, task: Task) -> tuple[int, int]:
+        a = task.args
+        if task.kind == "kiwi_tunisia":
+            origins, dests, first, last = a["origins"], a["dests"], a["date_from"], a["date_to"]
+            answer, rules = source.search_split(origins, dests, first, last), {}
+        else:
+            first = last = a["day"]
+            rules = {"max_stops": a["max_stops"], "max_price": a["max_price"]}
+            if task.kind == "kiwi_out":
+                origins, dests = [a["origin"]], a["dests"]
+                rules["not_before"] = a["dep_from"]
+            else:
+                origins, dests = a["sources"], [a["home"]]
+            answer = source.search(origins, dests, first, last, **rules)
+        if answer.complete:
+            db.retire_search(self.conn, source.name, origins, dests, first, last, answer.fares, **rules)
+        # Kiwi answers for nearby airports of the same city as well; only what was asked for is kept.
+        fares = [f for f in answer.fares if f.origin in origins and (dests is None or f.dest in dests) and first <= f.dep_date <= last]
+        return db.upsert_fares(self.conn, fares, self.now)
+
     # --- flight details for Google legs ----------------------------------------------------------
 
     def _enrich(self, source: Source) -> None:
         """Fetches times and flight numbers for the Google legs of the cheapest trips."""
-        self._pages(source, self._detail_targets(), self.config.google_detail_pages, self.config.run_budget_seconds)
+        if self.config.google_detail_pages <= 0 or self.should_stop():
+            return
+        with self._exclusive("google") as free:
+            if free:
+                self._pages(source, self._detail_targets(), self.config.google_detail_pages, self.config.run_budget_seconds)
 
     def _fallback(self, source: Source, stats: SourceStats, deadline: float) -> None:
         """Tunisia routes whose calendar failed in this run are refreshed from result pages instead."""
@@ -314,7 +469,7 @@ class Runner:
         # Pages come on top of the calendar cap; their own limit and the time are the hard limits.
         source.http.max_requests = source.requests + limit
         for origin, dest, day in targets[:limit]:
-            if self.elapsed() >= deadline or source.page_breaker.open:
+            if self.elapsed() >= deadline or source.page_breaker.open or self.should_stop():
                 break
             hours = sorted(h for h in out_hours(origin, needs, times) if h is not None)
             stats.due += 1
@@ -379,6 +534,7 @@ class Runner:
     # --- trips -----------------------------------------------------------------------------------
 
     def _engine(self) -> list[tuple[Watch, list[Trip]]]:
+        db.merge_fares(self.conn, self.now)
         ctx = EngineContext(self.config, db.load_origin_times(self.conn), self.airports, self.today)
         legs = db.load_legs(self.conn, self.config, self.now)
         return [(w, build_trips(w, legs, ctx)) for w in db.load_watches(self.conn)]
@@ -388,7 +544,7 @@ class Runner:
         for watch, trips in out:
             db.save_trips(self.conn, watch.id, trips, self.now)
             self.result.trips[watch.id] = len(trips)
-            log.info("watch %s (%s): %d trips, cheapest %s", watch.id, watch.name, len(trips), trips[0].total if trips else "-")
+            log.info("watch %s: %d trips, cheapest %s", watch.id, len(trips), trips[0].total if trips else "-")
         self.conn.execute("DELETE FROM trip_cache WHERE watch_id NOT IN (SELECT id FROM watches WHERE active)")
         return out
 

@@ -15,7 +15,7 @@ from .sources.google_flights import hour_filter
 from .vacation import is_working_day
 
 Kind = Literal[
-    "google_calendar", "google_connecting", "ryanair_month", "ryanair_day", "ryanair_returns", "ryanair_hub", "wizz_pair", "discover",
+    "kiwi_tunisia", "kiwi_out", "kiwi_back", "tunisair_month", "volotea_pair", "google_calendar", "google_connecting", "ryanair_month", "ryanair_day", "ryanair_returns", "ryanair_hub", "wizz_pair", "discover",
 ]  # fmt: skip
 
 # Lower number = fetched earlier in the run.
@@ -62,9 +62,9 @@ def tier_hours(tier: int, config: AppConfig) -> float:
     return {1: config.tier1_hours, 2: config.tier2_hours, 3: config.tier3_hours}[tier]
 
 
-def rolling_windows(today: date, config: AppConfig) -> list[Window]:
+def rolling_windows(today: date, config: AppConfig, days: int | None = None) -> list[Window]:
     """With 31 days: [0..30] [31..60] [61..90] ...: never crosses a tier border."""
-    size = config.google_window_days - 1
+    size = (days or config.google_window_days) - 1
     out: list[Window] = []
     start = 0
     while start <= config.horizon_days:
@@ -142,7 +142,8 @@ class PlanInput:
     routes: list[Route]
     origin_times: dict[str, OriginTimes]
     core_origins: set[str]
-    cheapest: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+    cheapest: dict[tuple[str, str], Decimal] = field(default_factory=dict)  # direct
+    connecting: dict[tuple[str, str], Decimal] = field(default_factory=dict)  # with stops
     state: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
@@ -162,7 +163,10 @@ def out_hours(origin: str, needs: Needs, times: dict[str, OriginTimes]) -> set[i
 def build_tasks(inp: PlanInput) -> list[Task]:
     """All tasks, due or not."""
     needs = Needs.from_watches(inp.watches, inp.core_origins)
-    tasks = [*_discover(inp, needs), *_google(inp, needs), *_ryanair(inp, needs), *_wizz(inp, needs)]
+    tasks = [
+        *_discover(inp, needs), *_kiwi(inp, needs), *_tunisair(inp, needs), *_volotea(inp, needs),
+        *_google(inp, needs), *_ryanair(inp, needs), *_wizz(inp, needs),
+    ]  # fmt: skip
     unique: dict[str, Task] = {}
     for task in tasks:
         if task.source in inp.config.disabled_sources:
@@ -198,7 +202,90 @@ def _is_expensive(inp: PlanInput, a: str, b: str, limit: Decimal) -> bool:
 
 def _discover(inp: PlanInput, needs: Needs) -> list[Task]:
     origins = needs.explore_origins | needs.tunisia_origins
-    return [Task(f"discover:{s}:{o}", s, "discover", {"origin": o}, 24 * 7, P_DISCOVER) for s in ("ryanair", "wizz") for o in sorted(origins)]
+    return [
+        Task(f"discover:{s}:{o}", s, "discover", {"origin": o}, 24 * 7, P_DISCOVER) for s in ("ryanair", "wizz", "volotea") for o in sorted(origins)
+    ]
+
+
+KIWI_WINDOW_DAYS = 14  # small enough that a Tunisia answer stays below Kiwi's 50 rows
+KIWI_CONNECTING_DESTS = 10
+VOLOTEA_HOURS = 12.0  # one file holds the whole season of a route
+TUNISAIR_SLOWDOWN = 2.0  # a cached calendar, it does not change quickly
+
+
+def _kiwi(inp: PlanInput, needs: Needs) -> list[Task]:
+    cfg, tasks = inp.config, []
+    if needs.tunisia_origins and needs.tunisia_dests:
+        here, there = sorted(needs.tunisia_origins), sorted(needs.tunisia_dests)
+        for w in rolling_windows(inp.today, cfg, KIWI_WINDOW_DAYS):
+            for label, a, b in (("out", here, there), ("back", there, here)):
+                tasks.append(
+                    Task(
+                        f"kiwi:tunisia:{label}:w{w.index}", "kiwi", "kiwi_tunisia",
+                        {"origins": a, "dests": b, "date_from": w.start, "date_to": w.end}, tier_hours(w.tier, cfg), P_TUNISIA, w.tier,
+                    )
+                )  # fmt: skip
+    if not needs.out_slots or not needs.explore_origins:
+        return tasks
+
+    stops = cfg.kiwi_max_stops if needs.hubs_wanted else 0
+    wanted = None if needs.explore_dests is None else sorted(needs.explore_dests - needs.explore_origins)
+
+    def ways_back(home: str, prices: dict[tuple[str, str], Decimal], limit: int) -> list[str]:
+        found = {d: p for (o, d), p in prices.items() if o == home and needs.wants(d) and d not in needs.explore_origins and p < needs.max_price}
+        return sorted(sorted(found, key=lambda d: (found[d], d))[:limit])
+
+    direct = {o: ways_back(o, inp.cheapest, cfg.kiwi_return_dests) for o in needs.explore_origins}
+    connecting = {o: ways_back(o, inp.connecting, KIWI_CONNECTING_DESTS) for o in needs.explore_origins} if stops else {}
+    for offset in range(min(cfg.kiwi_horizon_days, cfg.horizon_days) + 1):
+        day = inp.today + timedelta(days=offset)
+        tier, dow = tier_of(offset, cfg), day.isoweekday()
+        hours = tier_hours(tier, cfg) * cfg.kiwi_slowdown
+        for o in sorted(needs.explore_origins):
+            for dep_from in sorted({_threshold(s, o, day, inp.origin_times) for s in needs.out_slots.get(dow, ())}, key=lambda t: t or time()):
+                label = f"{dep_from:%H%M}" if dep_from else "any"
+                args = {"origin": o, "dests": wanted, "day": day, "dep_from": dep_from, "max_stops": stops, "max_price": needs.max_price}
+                tasks.append(Task(f"kiwi:out:{o}:{day}:{label}", "kiwi", "kiwi_out", args, hours, P_EXPLORE, tier))
+            if dow not in needs.ret_dows:
+                continue
+            for label, sources, max_stops in (("direct", direct[o], 0), ("stops", connecting.get(o, []), stops)):
+                if sources:
+                    args = {"home": o, "sources": sources, "day": day, "max_stops": max_stops, "max_price": needs.max_price}
+                    tasks.append(Task(f"kiwi:back:{o}:{day}:{label}", "kiwi", "kiwi_back", args, hours, P_EXPLORE, tier))
+    return tasks
+
+
+def _tunisair(inp: PlanInput, needs: Needs) -> list[Task]:
+    tasks = []
+    for r in sorted((r for r in inp.routes if r.source == "tunisair"), key=lambda r: (r.origin, r.dest)):
+        forward = r.origin in needs.tunisia_origins and r.dest in needs.tunisia_dests
+        if not forward and not (r.dest in needs.tunisia_origins and r.origin in needs.tunisia_dests):
+            continue
+        candidate = r.status == "candidate"
+        for w in month_windows(inp.today, inp.config)[: 4 if candidate else None]:
+            tasks.append(
+                Task(
+                    f"tunisair:{r.origin}-{r.dest}:{w.start:%Y-%m}", "tunisair", "tunisair_month",
+                    {"origin": r.origin, "dest": r.dest, "date_from": w.start, "date_to": w.end},
+                    24 * 7 if candidate else tier_hours(w.tier, inp.config) * TUNISAIR_SLOWDOWN,
+                    P_TUNISIA_CANDIDATE if candidate else P_TUNISIA, w.tier,
+                )
+            )  # fmt: skip
+    return tasks
+
+
+def _volotea(inp: PlanInput, needs: Needs) -> list[Task]:
+    if not needs.out_slots:
+        return []
+    return [
+        Task(
+            f"volotea:{r.origin}-{r.dest}", "volotea", "volotea_pair",
+            {"origin": r.origin, "dest": r.dest, "out_dows": sorted(needs.out_slots), "ret_dows": sorted(needs.ret_dows), "max_price": needs.max_price},
+            VOLOTEA_HOURS, P_EXPLORE,
+        )
+        for r in sorted((r for r in inp.routes if r.source == "volotea"), key=lambda r: (r.origin, r.dest))
+        if r.origin in needs.explore_origins and needs.wants(r.dest) and r.dest not in needs.explore_origins
+    ]  # fmt: skip
 
 
 def _google(inp: PlanInput, needs: Needs) -> list[Task]:

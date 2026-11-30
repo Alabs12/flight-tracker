@@ -37,9 +37,9 @@ class FakeTelegram(Telegram):
         super().__init__("T", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
 
 
-def runner(conn, *, now=NOW, telegram=None, transport=None) -> Runner:
+def runner(conn, *, now=NOW, telegram=None, transport=None, env=ENV, **kw) -> Runner:
     return Runner(
-        conn, ENV, now=now, telegram=telegram or FakeTelegram(), transport=transport or ReplayTransport(FIXTURES / "live"), sleep=lambda _s: None
+        conn, env, now=now, telegram=telegram or FakeTelegram(), transport=transport or ReplayTransport(FIXTURES / "live"), sleep=lambda _s: None, **kw
     )  # fmt: skip
 
 
@@ -145,7 +145,7 @@ def test_run_over_recorded_responses_builds_real_trips(conn):
     assert best["trip_key"] == "FKB-BNX:2027-01-22|BNX-FKB:2027-01-25" and best["total_eur"] == Decimal("46.64")
     assert len(telegram.messages) == 11  # ten deals and one summary
     assert "€47" in telegram.messages[0]["text"] and "more deals" in telegram.messages[-1]["text"]
-    assert {r["source"] for r in conn.execute("SELECT source FROM runs")} == {"total", "google", "ryanair", "wizz"}
+    assert {r["source"] for r in conn.execute("SELECT source FROM runs")} == {"total", "kiwi", "tunisair", "volotea", "ryanair", "wizz"}
     assert one(conn, "SELECT status FROM runs WHERE source = 'total'") == "ok"
     assert one(conn, "SELECT count(*) FROM routes WHERE source = 'ryanair' AND status = 'active'") > 50
 

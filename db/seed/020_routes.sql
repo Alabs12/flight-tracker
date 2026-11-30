@@ -248,3 +248,9 @@ FROM (
     SELECT d, o, o, d FROM unnest(ARRAY['BSL','SXB','FKB','STR','FRA','ZRH']) o, unnest(ARRAY['TUN','NBE','MIR']) d
 ) p
 ON CONFLICT (origin, dest, source) DO NOTHING;
+
+-- Tunisair's own calendar. Candidates until it shows a price.
+INSERT INTO routes (origin,dest,source,carrier,scope,status)
+SELECT o, d, 'tunisair', 'TU', 'tunisia', 'candidate'
+FROM (VALUES ('SXB','TUN'),('TUN','SXB'),('FRA','TUN'),('TUN','FRA'),('ZRH','TUN'),('TUN','ZRH')) v(o, d)
+ON CONFLICT (origin, dest, source) DO NOTHING;

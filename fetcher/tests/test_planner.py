@@ -136,7 +136,12 @@ def test_due_logic_and_overdue_order():
 
 
 def test_disabled_sources_have_no_tasks():
-    assert {t.source for t in build_tasks(plan([tunisia(), explore()], config=AppConfig(disabled_sources=["google"])))} == {"ryanair", "wizz"}
+    assert {t.source for t in build_tasks(plan([tunisia(), explore()], config=AppConfig(disabled_sources=["google"])))} == {
+        "kiwi",
+        "volotea",
+        "ryanair",
+        "wizz",
+    }
 
 
 def test_no_active_watch_means_no_work():
@@ -145,7 +150,7 @@ def test_no_active_watch_means_no_work():
 
 def test_config_ignores_bad_rows_and_merges_dicts():
     cfg = AppConfig.from_rows({"hubs": ["STN"], "tier1_days": "nonsense", "unknown": 1, "max_requests": {"wizz": 5}})
-    assert cfg.hubs == ["STN"] and cfg.tier1_days == 60 and cfg.max_requests == {"google": 35, "ryanair": 120, "wizz": 5}
+    assert cfg.hubs == ["STN"] and cfg.tier1_days == 60 and cfg.max_requests == {**AppConfig().max_requests, "wizz": 5}
 
 
 def test_nothing_starves_when_the_budget_is_too_small():
@@ -182,3 +187,73 @@ def test_failing_tasks_sink_behind_untried_ones():
 def test_tunisia_candidates_come_before_explore():
     keys = [t.key for t in due_tasks(plan([tunisia(), explore()])) if t.kind == "google_calendar"]
     assert keys.index("google:FKB-TUN:day:w0") < keys.index("google:BSL-LIS:from18:w0")
+
+
+# --- Kiwi, Tunisair, Volotea -------------------------------------------------------------------------
+
+
+def test_kiwi_tunisia_asks_everything_at_once_and_comes_first():
+    tasks = [t for t in due_tasks(plan([tunisia(), explore()])) if t.source == "kiwi"]
+    assert tasks[0].kind == "kiwi_tunisia" and tasks[0].args["date_from"] == TODAY
+    mine = [t for t in tasks if t.kind == "kiwi_tunisia"]
+    assert next(t.args for t in mine if t.key == "kiwi:tunisia:out:w0")["origins"] == ["BSL", "FKB", "STR", "SXB"]
+    for label in ("out", "back"):
+        windows = sorted((t.args["date_from"], t.args["date_to"]) for t in mine if f":{label}:" in t.key)
+        assert windows[0][0] == TODAY and windows[-1][1] == TODAY + timedelta(days=400)
+        assert all(b[0] == a[1] + timedelta(days=1) for a, b in pairwise(windows))
+        assert all((b - a).days <= 14 for a, b in windows)
+    assert max(i for i, t in enumerate(tasks) if t.kind == "kiwi_tunisia") < min(i for i, t in enumerate(tasks) if t.kind != "kiwi_tunisia")
+
+
+def test_kiwi_explore_days_thresholds_and_horizon():
+    tasks = [t for t in build_tasks(plan([explore(max_stops=1)])) if t.kind == "kiwi_out"]
+    assert {t.args["day"].isoweekday() for t in tasks} == {4, 5} and {t.args["origin"] for t in tasks} == {"BSL", "SXB", "FKB"}
+    assert {t.args["max_stops"] for t in tasks} == {CFG.kiwi_max_stops} and all(t.args["dests"] is None for t in tasks)
+    assert max(t.args["day"] for t in tasks) <= TODAY + timedelta(days=CFG.kiwi_horizon_days)
+    fkb = next(t for t in tasks if t.args["origin"] == "FKB" and t.args["day"] == date(2026, 12, 4))
+    assert fkb.args["dep_from"].isoformat() == "18:15:00" and fkb.interval_h == CFG.tier1_hours * CFG.kiwi_slowdown
+    assert {t.args["max_stops"] for t in build_tasks(plan([explore()])) if t.kind == "kiwi_out"} == {0}
+
+
+def test_kiwi_return_searches_use_known_affordable_destinations():
+    cheap = {("BSL", "BCN"): Decimal(30), ("BSL", "KEF"): Decimal(300), ("SXB", "TLS"): Decimal(25)}
+    stops = {("BSL", "TNG"): Decimal(80)}
+    tasks = [t for t in build_tasks(plan([explore(max_stops=1)], cheapest=cheap, connecting=stops)) if t.kind == "kiwi_back"]
+    assert {t.args["day"].isoweekday() for t in tasks} == {7, 1}
+    assert {(t.args["home"], tuple(t.args["sources"]), t.args["max_stops"]) for t in tasks} == {
+        ("BSL", ("BCN",), 0), ("SXB", ("TLS",), 0), ("BSL", ("TNG",), CFG.kiwi_max_stops),
+    }  # fmt: skip
+    assert not [t for t in build_tasks(plan([explore()])) if t.kind == "kiwi_back"]
+
+
+def test_kiwi_volume_stays_polite():
+    """Requests per day if everything were always on time (docs/CONFIG.md)."""
+    cheap = {(o, f"X{i:02d}"): Decimal(30) for o in ("BSL", "SXB", "FKB") for i in range(40)}
+    tasks = [t for t in build_tasks(plan([tunisia(), explore(max_stops=1)], cheapest=cheap, connecting=cheap)) if t.source == "kiwi"]
+    assert sum(24 / t.interval_h for t in tasks) < 600
+    assert CFG.max_requests["kiwi"] * 24 == 600
+
+
+def test_tunisair_candidates_are_probed_slowly_then_followed():
+    route = lambda status: [Route(origin="SXB", dest="TUN", source="tunisair", scope="tunisia", status=status)]  # noqa: E731
+    inp = plan([tunisia()])
+    inp.routes = route("candidate")
+    slow = [t for t in build_tasks(inp) if t.source == "tunisair"]
+    assert len(slow) == 4 and {t.interval_h for t in slow} == {24 * 7}
+    inp.routes = route("active")
+    full = [t for t in build_tasks(inp) if t.source == "tunisair"]
+    assert len(full) >= 13 and full[0].interval_h == CFG.tier1_hours * 2
+
+
+def test_volotea_one_request_per_route():
+    inp = plan([explore()])
+    inp.routes = both("SXB", "TLS", "volotea", carrier="V7")
+    (task,) = [t for t in build_tasks(inp) if t.kind == "volotea_pair"]
+    assert task.args["origin"] == "SXB" and task.args["out_dows"] == [4, 5] and task.args["ret_dows"] == [1, 7]
+
+
+def test_fewer_sources_share_the_whole_time():
+    from flight_tracker.sources import FETCH_ORDER
+
+    assert set(CFG.source_shares) == set(CFG.max_requests) == set(CFG.pacing_seconds) == set(FETCH_ORDER)
+    assert abs(sum(CFG.source_shares.values()) - 1) < 1e-9

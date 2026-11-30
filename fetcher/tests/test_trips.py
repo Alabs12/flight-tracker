@@ -261,3 +261,25 @@ def test_unknown_arrival_is_assumed_late(ctx):
     same_evening = leg("STN-DUB", "2027-02-05", 5, "23:30", "23:59")
     assert not [x for x in build_trips(hub_watch(), [vague, same_evening, BACK1, BACK2], ctx) if x.out.dest == "DUB"]
     assert [x for x in build_trips(hub_watch(), [vague, OUT2, BACK1, BACK2], ctx) if x.out.dest == "DUB"]
+
+
+# --- connecting fares (Kiwi, Google) -----------------------------------------------------------------
+
+
+def test_connecting_trip_must_beat_the_nonstop_one(ctx):
+    nonstop = [leg("BSL-BCN", "2027-02-05", 40, "19:15", "21:00"), leg("BCN-BSL", "2027-02-07", 40, "11:25", "13:15")]
+    via = leg("BSL-BCN", "2027-02-05", 45, "18:30", "23:30", stops=1)
+    trips = build_trips(explore(max_stops=1), [*nonstop, via], ctx)
+    assert [t.total for t in trips] == [80]
+    cheap_via = leg("BSL-BCN", "2027-02-05", 20, "18:30", "23:30", stops=1)
+    assert build_trips(explore(max_stops=1), [*nonstop, cheap_via], ctx)[0].total == 60
+    assert [t.total for t in build_trips(explore(max_stops=0), [*nonstop, cheap_via], ctx)] == [80]
+
+
+def test_kiwi_combination_is_marked(ctx):
+    from dataclasses import replace
+
+    out = replace(leg("BSL-TNG", "2027-02-05", 50, "19:15", "06:40", arr_day="2027-02-06", stops=1, source="kiwi"), separate_tickets=True)
+    back = leg("TNG-BSL", "2027-02-07", 50, "12:00", "20:00", stops=1, source="kiwi")
+    (trip,) = build_trips(explore(max_stops=1), [out, back], ctx)
+    assert trip.separate_tickets and not trip.self_transfer and "Kiwi.com" in trip.warnings[0] and trip.stops == 1

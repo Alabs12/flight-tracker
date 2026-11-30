@@ -12,7 +12,10 @@ import httpx
 
 log = logging.getLogger(__name__)
 
-USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
+USER_AGENT = "flight-tracker/1.0 (personal use)"
+# Only Wizz and Google: they answered nothing usable to the honest name on 2026-11-30 (docs/DECISIONS.md 31).
+# One fixed value, never rotated. New sources must work with USER_AGENT or are not used.
+BROWSER_AGENT = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0"
 
 
 class SourceError(Exception):
@@ -68,6 +71,7 @@ class PoliteClient:
         max_requests: int = 10_000,
         retries: int = 2,
         headers: dict[str, str] | None = None,
+        user_agent: str = USER_AGENT,
         transport: httpx.BaseTransport | None = None,
         sleep: Callable[[float], None] = time_module.sleep,
         rng: random.Random | None = None,
@@ -79,7 +83,7 @@ class PoliteClient:
         self._sleep = sleep
         self._rng = rng or random.Random()
         self.client = httpx.Client(
-            headers={"User-Agent": USER_AGENT, "Accept-Language": "en", **(headers or {})},
+            headers={"User-Agent": user_agent, "Accept-Language": "en", **(headers or {})},
             timeout=30,
             follow_redirects=True,
             transport=transport,
@@ -119,7 +123,7 @@ class PoliteClient:
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         response = self.request("GET", url, params=params)
         if response.status_code != 200:
-            raise SourceError(f"HTTP {response.status_code} for {response.url}: {response.text[:150]}")
+            raise SourceError(f"HTTP {response.status_code} for {response.url}")
         try:
             return response.json()
         except ValueError as exc:

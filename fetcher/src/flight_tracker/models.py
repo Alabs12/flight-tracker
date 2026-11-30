@@ -27,6 +27,7 @@ class Fare(BaseModel):
     flight_no: str = ""
     stops: int = 0
     via: list[str] = Field(default_factory=list)
+    separate_tickets: bool = False
     price_eur: Decimal
     price_orig: Decimal | None = None
     currency_orig: str | None = None

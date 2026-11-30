@@ -16,6 +16,10 @@ from .vacation import VacationCost, VacationRules, is_working_day, vacation_cost
 SELF_TRANSFER_WARNING = (
     "Self-transfer: separate tickets, no protection if a flight is delayed or cancelled. Bags must be collected and checked in again."
 )
+KIWI_WARNING = (
+    "Combination by Kiwi.com of airlines that do not cooperate. Booked at Kiwi, its own guarantee applies if you miss a connection; "
+    "bags may have to be checked in again."
+)
 DEFAULT_TIMES = OriginTimes(after_work=time(19, 30), half_day=time(15, 30))
 
 
@@ -33,6 +37,7 @@ class Leg:
     carrier: str = ""
     stops: int = 0
     source: str = ""
+    separate_tickets: bool = False  # one booking, but airlines that do not cooperate (Kiwi)
 
     @property
     def earliest_dep(self) -> time | None:
@@ -116,6 +121,10 @@ class Trip:
     @property
     def self_transfer(self) -> bool:
         return self.out.self_transfer or self.ret.self_transfer
+
+    @property
+    def separate_tickets(self) -> bool:
+        return any(leg.separate_tickets for leg in (*self.out.legs, *self.ret.legs))
 
     @property
     def stops(self) -> int:
@@ -224,6 +233,7 @@ def _explore(watch: Watch, legs: list[Leg], ctx: EngineContext) -> list[Trip]:
     outs = [Journey((x,)) for o in origins for x in by_origin[o] if in_watch_window(watch, x.dep_date, ctx.today)]
     rets = [Journey((x,)) for o in origins for x in by_dest[o]]
     direct = _pair(watch, patterns, [j for j in outs if dest_ok(j.dest)], [j for j in rets if dest_ok(j.origin)], ctx)
+    direct = _only_useful_stops(direct)
     if not connecting_ok or not ctx.config.hubs:
         return direct
 
@@ -251,6 +261,18 @@ def _explore(watch: Watch, legs: list[Leg], ctx: EngineContext) -> list[Trip]:
         if trip.total <= trip.limit and (known is None or trip.total < known):
             kept.append(trip)
     return direct + kept
+
+
+def _only_useful_stops(trips: list[Trip]) -> list[Trip]:
+    """A connecting trip has to beat the cheapest nonstop one for the same destination and dates."""
+    best: dict[tuple[str, date, date], Decimal] = {}
+    for trip in trips:
+        if trip.stops == 0:
+            k = (trip.out.dest, trip.out_date, trip.ret_date)
+            best[k] = min(trip.total, best.get(k, trip.total))
+    return [
+        t for t in trips if t.stops == 0 or (t.out.dest, t.out_date, t.ret_date) not in best or t.total < best[t.out.dest, t.out_date, t.ret_date]
+    ]
 
 
 def matches_pattern(pattern: Pattern, watch: Watch, out_date: date, ret_date: date) -> bool:
@@ -313,7 +335,9 @@ def _pair(watch: Watch, patterns: list[Pattern], outs: list[Journey], rets: list
             pattern = next((p for p in fitting if p.max_vacation_days is None or cost.days <= p.max_vacation_days), None)
             if pattern is None:
                 continue
-            warnings = (SELF_TRANSFER_WARNING,) if out.self_transfer or ret.self_transfer else ()
+            warnings: tuple[str, ...] = (SELF_TRANSFER_WARNING,) if out.self_transfer or ret.self_transfer else ()
+            if any(leg.separate_tickets for leg in (*out.legs, *ret.legs)):
+                warnings += (KIWI_WARNING,)
             nights = (ret_date - out_date).days
             trips.append(Trip(out, ret, cost, nights, pattern.name, watch.limit_for(out.origin, ret.dest), warnings))
     return trips

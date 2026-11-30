@@ -22,6 +22,7 @@ class Env:
     telegram_chat_id: str
     web_url: str
     trigger: str
+    worker: str = "local"
 
     @classmethod
     def load(cls) -> Env:
@@ -32,7 +33,8 @@ class Env:
             telegram_bot_token=get("TELEGRAM_BOT_TOKEN"),
             telegram_chat_id=get("TELEGRAM_CHAT_ID"),
             web_url=get("WEB_URL").rstrip("/"),
-            trigger=get("GITHUB_EVENT_NAME") or "local",
+            trigger=get("GITHUB_EVENT_NAME") or ("worker" if get("WORKER_NAME") else "local"),
+            worker="github" if get("GITHUB_ACTIONS") else get("WORKER_NAME") or "local",
         )
 
 
@@ -57,19 +59,22 @@ class AppConfig(BaseModel):
     horizon_days: int = 400
     tier1_days: int = 60
     tier2_days: int = 180
-    tier1_hours: float = 4.5  # "every run": a bit less than the 6 h cron distance
+    tier1_hours: float = 4.5  # minimum age before a near date is asked again; runs come hourly
     tier2_hours: float = 22
     tier3_hours: float = 70
     stale_days: tuple[int, int, int] = (3, 6, 14)  # per tier: older fares are not used for trips
 
     # --- budget and politeness ---
-    run_budget_seconds: int = 540
-    source_shares: dict[str, float] = {"google": 0.45, "ryanair": 0.30, "wizz": 0.25}
-    max_requests: dict[str, int] = {"google": 35, "ryanair": 120, "wizz": 80}
+    run_budget_seconds: int = 480
+    source_shares: dict[str, float] = {"kiwi": 0.25, "google": 0.30, "tunisair": 0.05, "volotea": 0.05, "ryanair": 0.20, "wizz": 0.15}
+    max_requests: dict[str, int] = {"kiwi": 25, "google": 20, "tunisair": 10, "volotea": 8, "ryanair": 45, "wizz": 35}
     google_window_days: int = Field(default=31, ge=7, le=61)  # calendar request size; longer ones failed more often (docs/sources.md)
     google_detail_pages: int = 10
     google_fallback_pages: int = 25  # result pages per run while the calendar is refused
     pacing_seconds: dict[str, tuple[float, float]] = {
+        "kiwi": (3.0, 6.0),
+        "tunisair": (2.0, 4.0),
+        "volotea": (2.0, 4.0),
         "ryanair": (1.0, 3.0),
         "wizz": (1.0, 3.0),
         "google": (4.0, 8.0),
@@ -78,6 +83,11 @@ class AppConfig(BaseModel):
     expensive_route_factor: float = 1.5  # routes whose best trip is above factor x max price ...
     expensive_route_slowdown: float = 3.0  # ... are refreshed this many times less often
     disabled_sources: list[str] = []
+    lease_minutes: int = Field(default=15, ge=13, le=120)  # longer than a run may last, so only crashed runs lose tasks
+    kiwi_horizon_days: int = 180  # Explore; Tunisia uses horizon_days
+    kiwi_max_stops: int = Field(default=2, ge=0, le=3)
+    kiwi_slowdown: float = 3.0  # Explore searches are refreshed this many times less often than the tier says
+    kiwi_return_dests: int = 25  # airports per "back home" request
 
     # --- vacation rules ---
     half_day_return_arrival: time = time(10, 0)
@@ -105,9 +115,18 @@ class AppConfig(BaseModel):
     max_cached_trips: int = 6000
     db_limit_mb: int = 512
     db_warn_pct: int = 70
-    actions_minutes_limit: int = 2000
+    actions_minutes_limit: int = 0  # 0 = unlimited (public repo)
     actions_minutes_warn: int = 1600
     run_overhead_seconds: int = 75
+
+    # --- Neon free plan ---
+    neon_cu_hours: float = 100  # included per month; 0 = no limit, no guard
+    neon_compute_cu: float = 0.25
+    neon_idle_minutes: int = 5  # Neon suspends after this long without queries
+    neon_other_hours_day: float = 1.0  # allowance for visits to the app
+    neon_warn_pct: int = 70
+    neon_skip_pct: int = 90
+    neon_guard: bool = True  # skip runs above neon_skip_pct
 
     @classmethod
     def from_rows(cls, rows: dict[str, Any]) -> AppConfig:

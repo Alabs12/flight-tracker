@@ -36,6 +36,8 @@ def scrub(request: httpx.Request, text: str) -> str:
     if host == "www.wizzair.com":
         version = re.search(r"be\.wizzair\.com/\d+\.\d+\.\d+/Api", text)
         text = f"<html>{version.group(0) if version else ''}</html>"
+    if host == "api.skypicker.com":  # ids and booking tokens
+        text = re.sub(r'"(id|bookingUrl|token|serverToken|requestId)":"[^"]*"', r'"\1":"TOKEN"', text)
     if path.endswith("/userSession/new"):
         text = "{}"
     return text
@@ -69,6 +71,28 @@ class RecordingTransport(httpx.BaseTransport):
 EMPTY_CALENDAR = ")]}'\n\n" + json.dumps([["wrb.fr", None, json.dumps([None, []])]])
 
 
+def answer_kiwi(request: dict, pool: list[dict]) -> dict:
+    """Answers any Kiwi search from a pool of recorded itineraries, the way the live service does."""
+    search, wanted = request["variables"]["search"]["itinerary"], request["variables"]["filter"]
+    codes = lambda side: {i.rsplit(":", 1)[1] for i in search[side]["ids"]} if side in search else None  # noqa: E731
+    origins, dests, when = codes("source"), codes("destination"), search["outboundDepartureDate"]
+    found = []
+    for row in pool:
+        parts = [p["segment"] for p in row["sector"]["sectorSegments"]]
+        first, last = parts[0]["source"], parts[-1]["destination"]
+        if (
+            (origins is None or first["station"]["code"] in origins)
+            and (dests is None or last["station"]["code"] in dests)
+            and when["start"] <= first["localTime"] <= when["end"]
+            and len(parts) - 1 <= wanted["maxStopsCount"]
+            and float(row["priceEur"]["amount"]) <= wanted.get("price", {}).get("end", 1e9)
+        ):
+            found.append(row)
+    found.sort(key=lambda r: float(r["priceEur"]["amount"]))
+    meta = {"itinerariesCount": len(found[:50]), "hasMorePending": False}
+    return {"data": {"onewayItineraries": {"__typename": "Itineraries", "metadata": meta, "itineraries": found[:50]}}}
+
+
 class ReplayTransport(httpx.BaseTransport):
     """Serves recorded responses. Unknown requests get a valid EMPTY answer, so a pipeline run
     over fixtures behaves like a quiet day instead of an outage."""
@@ -79,6 +103,10 @@ class ReplayTransport(httpx.BaseTransport):
         self.misses: list[str] = []
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
+        pool = self.directory / "kiwi_itineraries.json"
+        if request.url.host == "api.skypicker.com" and pool.is_file():
+            self.hits += 1
+            return httpx.Response(200, json=answer_kiwi(json.loads(request.read()), json.loads(pool.read_text(encoding="utf-8"))), request=request)
         path = self.directory / f"{request_key(request)}.json"
         if path.is_file():
             record = json.loads(path.read_text(encoding="utf-8"))
@@ -100,6 +128,14 @@ class ReplayTransport(httpx.BaseTransport):
             return httpx.Response(200, json={"outbound": {"fares": []}}, request=request)
         if "farfnd" in url:
             return httpx.Response(200, json={"fares": [], "nextPage": None}, request=request)
+        if "umbrella/v2/graphql" in url:
+            empty = {"__typename": "Itineraries", "metadata": {"itinerariesCount": 0, "hasMorePending": False}, "itineraries": []}
+            return httpx.Response(200, json={"data": {"onewayItineraries": empty}}, request=request)
+        if "json.volotea.com" in url and "schedule/" in url:
+            pair = url.rsplit("/", 1)[1].split("_")[0]
+            return httpx.Response(200, json={pair: [], "-".join(reversed(pair.split("-"))): []}, request=request)
+        if "flights.tunisair.com" in url:
+            return httpx.Response(200, json={"view": ""}, request=request)
         if "timetableV2" in url:
             return httpx.Response(200, json={"outboundFlights": [], "returnFlights": []}, request=request)
         if "asset/map" in url:
