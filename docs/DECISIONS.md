@@ -64,7 +64,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
       that name failed for Wizz (no JSON) and Google (consent page), so these two send the Firefox name. Nothing rotates.
 32. **Hourly cron in two lines.** A private repo would burn its 2,000 minutes within days, so there only the 4 old hours run (§10).
     Public = every hour. The switch is the `if:` in `fetch.yml`; nothing to change by hand.
-33. **More runs, smaller runs:** caps per run are lower (Google 20, Ryanair 45, Wizz 35, Kiwi 25), so requests are spread over the day. How
+33. **More runs, smaller runs:** caps per run are lower (Google 20, Ryanair 45, Wizz 35, Kiwi 40), so requests are spread over the day. How
     often a date is asked depends on the tiers, not on the number of runs or workers.
 34. **Queue = `fetch_state`.** The planner computes what is due; the lease columns decide who does it (batches of 5, `FOR UPDATE SKIP LOCKED`,
     15 minutes). A lease also fails if somebody finished the task after planning. No second table to keep in step.
@@ -88,3 +88,10 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 44. **Public logs:** IPs, database addresses, tokens and user names are redacted; answer bodies and watch names are no longer logged.
 45. **Keepalive** enables `fetch`, `cleanup` and itself, but not a workflow you disabled by hand. That the API call restarts GitHub's 60 days
     is widely reported, not documented by GitHub.
+46. **Volotea file names are alphabetical** (`AGP-SXB` for both directions). The 404s of the first GitHub run were ours: `SXB-AGP` does not
+    exist, the route does. A 404 for the right name means "not served": the route becomes inactive, no error. The weekly discovery
+    brings it back while Volotea lists it, so seasonal routes return (one request a week each).
+47. **Guaranteed time:** Kiwi has the largest share (503 fares from 18 requests in the first run), Google a small one (from GitHub its
+    calendar and pages fail mostly). Every enabled source gets at least 45 s, also when one before it overran. With the defaults:
+    Kiwi 165 s, Google and Ryanair 60 s, the others 45 s. With many sources a run may end up to 45 s over its budget.
+48. **Actions minutes:** a stored limit of 2000 is removed by migration 003; Health shows "unlimited".

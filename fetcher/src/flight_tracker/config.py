@@ -66,8 +66,9 @@ class AppConfig(BaseModel):
 
     # --- budget and politeness ---
     run_budget_seconds: int = 480
-    source_shares: dict[str, float] = {"kiwi": 0.25, "google": 0.30, "tunisair": 0.05, "volotea": 0.05, "ryanair": 0.20, "wizz": 0.15}
-    max_requests: dict[str, int] = {"kiwi": 25, "google": 20, "tunisair": 10, "volotea": 8, "ryanair": 45, "wizz": 35}
+    source_shares: dict[str, float] = {"kiwi": 0.45, "google": 0.15, "tunisair": 0.08, "volotea": 0.07, "ryanair": 0.15, "wizz": 0.10}
+    min_source_seconds: int = Field(default=45, ge=0, le=90)  # guaranteed to every enabled source
+    max_requests: dict[str, int] = {"kiwi": 40, "google": 20, "tunisair": 10, "volotea": 8, "ryanair": 45, "wizz": 35}
     google_window_days: int = Field(default=31, ge=7, le=61)  # calendar request size; longer ones failed more often (docs/sources.md)
     google_detail_pages: int = 10
     google_fallback_pages: int = 25  # result pages per run while the calendar is refused

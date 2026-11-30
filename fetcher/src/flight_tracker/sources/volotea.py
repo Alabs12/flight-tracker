@@ -1,6 +1,6 @@
 """Volotea: the static price files its own calendar loads (json.volotea.com, plain S3, no key).
 
-One file per route holds BOTH directions for the whole published season, with flight numbers, times
+One file per pair, named in alphabetical order (AGP-SXB, not SXB-AGP), holds BOTH directions for the whole published season, with flight numbers, times
 and seats. The public price is fare type R including fee ("PriceWithFee"): its minimum equals the
 "from" price the site advertises (checked 2026-11-30). S and SP need the paid Megavolotea plan.
 """
@@ -13,7 +13,7 @@ from typing import Any
 
 from ..bags import bag_label
 from ..fx import Fx
-from ..http import CircuitBreaker, PoliteClient, SourceError
+from ..http import CircuitBreaker, NotFound, NotServed, PoliteClient, SourceError
 from ..models import Fare, Route, Station
 from .base import Discovery, ProbeResult, Source, run_probe
 
@@ -56,11 +56,15 @@ class VoloteaSource(Source):
 
     def fetch_pair(self, origin: str, dest: str) -> tuple[list[Fare], list[Fare]]:
         """Both directions, all published dates, in one request."""
-        data = self.http.get_json(f"{BASE}/schedule/{origin}-{dest}_schedule.json")
-        if f"{origin}-{dest}" not in data:
+        name = "-".join(sorted((origin, dest)))
+        try:
+            data = self.http.get_json(f"{BASE}/schedule/{name}_schedule.json")
+        except NotFound as exc:
+            raise NotServed(f"volotea has no schedule file {name}") from exc
+        if f"{origin}-{dest}" not in data and f"{dest}-{origin}" not in data:
             raise SourceError(f"schedule file without {origin}-{dest}")
         return (
-            self.parse_schedule(origin, dest, data[f"{origin}-{dest}"]),
+            self.parse_schedule(origin, dest, data.get(f"{origin}-{dest}") or []),
             self.parse_schedule(dest, origin, data.get(f"{dest}-{origin}") or []),
         )
 

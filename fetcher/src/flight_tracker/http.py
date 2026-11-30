@@ -22,6 +22,14 @@ class SourceError(Exception):
     """A request failed for good (after retries)."""
 
 
+class NotFound(SourceError):
+    """HTTP 404."""
+
+
+class NotServed(Exception):
+    """The source answered: it does not fly this route (any more). Not an error, nothing for the breaker."""
+
+
 class Throttled(SourceError):
     """The source asks us to slow down. Never retried quickly; counts double for the breaker."""
 
@@ -122,6 +130,8 @@ class PoliteClient:
 
     def get_json(self, url: str, params: dict[str, Any] | None = None) -> Any:
         response = self.request("GET", url, params=params)
+        if response.status_code == 404:
+            raise NotFound(f"HTTP 404 for {response.url}")
         if response.status_code != 200:
             raise SourceError(f"HTTP {response.status_code} for {response.url}")
         try:

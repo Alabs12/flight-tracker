@@ -7,6 +7,7 @@ import threading
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
+import httpx
 import psycopg
 import pytest
 from conftest import FIXTURES, NOW, TEST_DB
@@ -17,7 +18,7 @@ from flight_tracker import db
 from flight_tracker.config import Env
 from flight_tracker.db import Series, direct_url, merge_series
 from flight_tracker.replay import ReplayTransport, answer_kiwi
-from flight_tracker.runner import Runner
+from flight_tracker.runner import Runner, time_slots
 from flight_tracker.sources.kiwi import KiwiSource
 from flight_tracker.worker import Worker, WorkerConfig
 
@@ -449,3 +450,99 @@ def test_database_loss_fails_the_run_instead_of_hammering_on(conn, monkeypatch):
     with pytest.raises(psycopg.OperationalError):
         Runner(conn, ENV, now=NOW, transport=worker_fixtures(), telegram=FakeTelegram(), sleep=lambda _s: None).run()
     assert len(calls) == 1
+
+
+# --- routes that are not served, time slots ----------------------------------------------------------
+
+
+class NoSchedules(ReplayTransport):
+    """Volotea answers 404 for every schedule file."""
+
+    def handle_request(self, request):
+        if "/schedule/" in request.url.path:
+            return httpx.Response(404, text="", request=request)
+        return super().handle_request(request)
+
+
+def test_unserved_routes_become_inactive_without_errors(conn):
+    db.upsert_fares(conn, [fare("SXB-TLS", "2027-02-05", 30, source="volotea"), fare("TLS-SXB", "2027-02-07", 30, source="volotea")], NOW)
+    routes = [("SXB", f"AA{c}") for c in "ABCDEF"]  # more than the breaker threshold
+    for o, d in routes:
+        conn.execute("INSERT INTO routes (origin, dest, source, status) VALUES (%s, %s, 'volotea', 'active')", (o, d))
+    db.save_fetch_state(conn, "discover:volotea:SXB", NOW, ok=True)
+    conn.execute("INSERT INTO routes (origin, dest, source, status) VALUES ('SXB', 'TLS', 'volotea', 'active'), ('TLS', 'SXB', 'volotea', 'active')")
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('max_requests', '{\"volotea\": 50}')")
+    result = runner(conn, transport=NoSchedules(FIXTURES / "worker"), only=["volotea"]).run()
+    stats = result.stats["volotea"]
+    assert (stats.status, stats.failed, stats.last_error) == ("ok", 0, "")
+    assert one(conn, "SELECT count(*) FROM routes WHERE source = 'volotea' AND status = 'active'") == 0
+    assert one(conn, "SELECT count(*) FROM fares WHERE active") == 0  # both directions
+    assert one(conn, "SELECT fail_streak FROM source_health WHERE source = 'volotea'") == 0
+
+    class Counting(NoSchedules):
+        asked = 0
+
+        def handle_request(self, request):
+            self.asked += "/schedule/" in request.url.path
+            return super().handle_request(request)
+
+    again = Counting(FIXTURES / "worker")
+    runner(conn, transport=again, only=["volotea"], now=NOW + timedelta(hours=13)).run()
+    assert again.asked == 0  # inactive routes are not asked again ...
+    runner(conn, transport=again, only=["volotea"], now=NOW + timedelta(days=8)).run()
+    assert again.asked == 2  # ... until the weekly discovery lists them (TLS and BOD in the recording)
+
+
+def test_time_slots_guarantee_a_minimum():
+    from flight_tracker.config import AppConfig
+
+    slots = time_slots(AppConfig().source_shares, 420, 45)
+    assert sum(slots.values()) == pytest.approx(420)
+    assert {n: round(s) for n, s in slots.items()} == {"kiwi": 165, "google": 60, "tunisair": 45, "volotea": 45, "ryanair": 60, "wizz": 45}
+    assert time_slots({"kiwi": 0.45, "google": 0.15}, 420, 45) == pytest.approx({"kiwi": 315, "google": 105})
+    assert time_slots({"a": 0.9, "b": 0.1}, 60, 45) == pytest.approx({"a": 30, "b": 30})  # budget too small: equal parts
+    assert time_slots({}, 100, 10) == {}
+
+
+class SlowClock:
+    """Every request costs `seconds`; requests of one source may cost more."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def slow_run(conn, cost, **kw):
+    clock = SlowClock()
+
+    class Slow(ReplayTransport):
+        def handle_request(self, request):
+            clock.now += next((s for host, s in cost.items() if host in request.url.host), 5)
+            return super().handle_request(request)
+
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('google_detail_pages', '0') ON CONFLICT DO NOTHING")
+    return runner(conn, transport=Slow(FIXTURES / "worker"), clock=clock, **kw).run(), clock
+
+
+def test_no_source_is_starved_when_everything_is_slow(conn):
+    """The case of the first GitHub run: the sources in front use up all their time."""
+    result, clock = slow_run(conn, {"skypicker": 6, "google": 12, "tunisair": 5, "volotea": 5})
+    assert all(result.stats[n].done + result.stats[n].failed > 0 for n in result.stats)
+    assert result.stats["kiwi"].done >= 20
+    assert clock.now <= 480 + 45 + 15
+
+
+def test_overrun_of_one_source_does_not_eat_the_minimum_of_the_next(conn):
+    result, clock = slow_run(conn, {"google": 170})  # one request far beyond its slot
+    assert result.stats["tunisair"].done >= 5
+    assert result.stats["volotea"].done + result.stats["ryanair"].done + result.stats["wizz"].done > 0
+    assert clock.now < 600
+
+
+def test_unused_time_moves_on_to_the_next_source(conn):
+    with db.connect(TEST_DB) as other:
+        db.try_lock(other, "source:kiwi")  # Kiwi is busy elsewhere: its 165 s go to Google (own slot: 60 s = 5 requests)
+        result, _ = slow_run(conn, {"google": 12})
+    assert result.stats["kiwi"].done == 0 and result.stats["google"].done >= 15

@@ -42,9 +42,10 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
   {
     title: "Fetching and budget",
     items: [
-      { key: "run_budget_seconds", label: "Fetch time per run (seconds)", help: "Runs come hourly. Longer runs keep the database awake longer (Neon CU-hours).", type: "number", fallback: 480, min: 60, max: 600 },
-      { key: "source_shares", label: "Time share per source", help: "Should add up to 1.", type: "json", fallback: { kiwi: 0.25, google: 0.3, tunisair: 0.05, volotea: 0.05, ryanair: 0.2, wizz: 0.15 } },
-      { key: "max_requests", label: "Request cap per run", help: "", type: "json", fallback: { kiwi: 25, google: 20, tunisair: 10, volotea: 8, ryanair: 45, wizz: 35 } },
+      { key: "run_budget_seconds", label: "Fetch time per run (seconds)", help: "Runs come hourly. Longer runs keep the database awake longer (Neon CU-hours).", type: "number", fallback: 480, min: 60, max: 560 },
+      { key: "source_shares", label: "Time share per source", help: "Should add up to 1.", type: "json", fallback: { kiwi: 0.45, google: 0.15, tunisair: 0.08, volotea: 0.07, ryanair: 0.15, wizz: 0.1 } },
+      { key: "min_source_seconds", label: "Guaranteed time per source (seconds)", help: "Every enabled source gets at least this, whatever its share.", type: "number", fallback: 45, min: 0, max: 90 },
+      { key: "max_requests", label: "Request cap per run", help: "", type: "json", fallback: { kiwi: 40, google: 20, tunisair: 10, volotea: 8, ryanair: 45, wizz: 35 } },
       { key: "pacing_seconds", label: "Pause between requests [min, max]", help: "Keep these generous.", type: "json", fallback: { kiwi: [3, 6], google: [4, 8], tunisair: [2, 4], volotea: [2, 4], ryanair: [1, 3], wizz: [1, 3] } },
       { key: "google_window_days", label: "Google calendar window (days)", help: "Longer windows need fewer requests but failed more often.", type: "number", fallback: 31, min: 7, max: 61 },
       { key: "google_detail_pages", label: "Google detail pages per run", help: "Flight times and numbers of the cheapest trips.", type: "number", fallback: 10, min: 0, max: 60 },

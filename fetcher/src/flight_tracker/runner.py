@@ -19,7 +19,7 @@ from . import db
 from .alerts import Alert, dedupe, evaluate, split_top
 from .config import AppConfig, Env
 from .fx import Fx, fetch_ecb
-from .http import BudgetExceeded, SourceError
+from .http import BudgetExceeded, NotServed, SourceError
 from .models import AirportInfo, Watch
 from .planner import Needs as PlanNeeds
 from .planner import PlanInput, Task, due_tasks, out_hours
@@ -68,6 +68,18 @@ class RunResult:
     alerts_sent: int = 0
     alerts_new: int = 0
     notes: list[str] = field(default_factory=list)
+
+
+def time_slots(shares: dict[str, float], budget: float, minimum: float) -> dict[str, float]:
+    """Seconds per source: its share, but at least `minimum`; what that costs is taken from the larger slots."""
+    if not shares:
+        return {}
+    minimum = max(0.0, min(minimum, budget / len(shares)))
+    whole = sum(shares.values()) or 1.0
+    slots = {n: max(minimum, budget * s / whole) for n, s in shares.items()}
+    above = sum(v - minimum for v in slots.values())
+    excess = sum(slots.values()) - budget
+    return {n: v - excess * (v - minimum) / above if above > 0 else v for n, v in slots.items()}
 
 
 class Runner:
@@ -244,14 +256,18 @@ class Runner:
                     db.unlock(self.conn, f"source:{name}")
 
     def _fetch_all(self, sources: dict[str, Source]) -> None:
-        """One source at a time. Unused time of one source goes to the next ones."""
-        budget = self.config.run_budget_seconds - DETAIL_RESERVE_S
-        shares = {n: self.config.source_shares.get(n, 0.1) for n in self.names}
-        whole, used_share = sum(shares.values()) or 1.0, 0.0
+        """One source at a time. Unused time of one source goes to the next one; one that overran its
+        share takes nothing from the guaranteed minimum of those behind it."""
+        c = self.config
+        budget = c.run_budget_seconds - DETAIL_RESERVE_S
+        slots = time_slots({n: c.source_shares.get(n, 0.1) for n in self.names}, budget, c.min_source_seconds)
+        floor = min([c.min_source_seconds, *slots.values()])
+        planned = 0.0
         for name in self.names:
             stats = self.result.stats.setdefault(name, SourceStats())
-            used_share += shares[name] / whole
-            deadline = budget * min(1.0, used_share)
+            planned += slots[name]
+            # Catching up after an overrun first eats the reserve for detail pages, then up to one minimum more.
+            deadline = min(max(planned, self.elapsed() + floor), c.run_budget_seconds + floor)
             began = self.clock()
             try:
                 with self._exclusive(name) as free:
@@ -332,6 +348,10 @@ class Runner:
             except BudgetExceeded:
                 log.info("%s: request cap reached", source.name)
                 return False
+            except NotServed as exc:
+                log.info("%s", exc)
+                db.deactivate_route(self.conn, source.name, task.args["origin"], task.args["dest"])
+                seen = changed = 0
             except SourceError as exc:
                 source.breaker.error(exc)
                 stats.failed += 1

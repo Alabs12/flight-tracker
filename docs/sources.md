@@ -42,7 +42,7 @@ easyJet, Vueling and Nouvelair are covered by Kiwi and Google, Eurowings, Transa
 
 ## Volotea
 
-- `json.volotea.com/dist/schedule/SXB-TLS_schedule.json` (static, Amazon S3, 400 KB): both directions, 11 months, 794 flights.
+- `json.volotea.com/dist/schedule/SXB-TLS_schedule.json` (static, Amazon S3, 400 KB; names are alphabetical: `AGP-SXB` 200, `SXB-AGP` 404): both directions, 11 months, 794 flights.
 - `json.volotea.com/dist/stations/stations.json`: markets per airport. From our airports only SXB: 26 direct, 19 connection markets.
 - Types R (public), S and SP (Megavolotea). R `PriceWithFee` minimum 19.00 = the advertised "from" price 19.0.
 

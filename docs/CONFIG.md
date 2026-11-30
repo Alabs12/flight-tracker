@@ -43,8 +43,9 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `min_dest_hours` | 12 | Shortest stay at the destination on self-transfer trips |
 | `hub_horizon_days` | 120 | How far ahead hub flights are fetched |
 | `run_budget_seconds` | 480 | Fetch time per run; the job is killed at 12 minutes |
-| `source_shares` | kiwi .25, google .30, tunisair .05, volotea .05, ryanair .20, wizz .15 | Time per source; unused time moves on. A run with fewer sources shares the whole time |
-| `max_requests` | kiwi 25, google 20, tunisair 10, volotea 8, ryanair 45, wizz 35 | Request cap per run (24 runs a day) |
+| `source_shares` | kiwi .45, google .15, tunisair .08, volotea .07, ryanair .15, wizz .10 | Time per source; unused time moves on. A run with fewer sources shares the whole time |
+| `min_source_seconds` | 45 | Guaranteed to every enabled source, taken from the larger shares. 0 = off |
+| `max_requests` | kiwi 40, google 20, tunisair 10, volotea 8, ryanair 45, wizz 35 | Request cap per run (24 runs a day) |
 | `pacing_seconds` | kiwi 3-6, google 4-8, tunisair and volotea 2-4, ryanair and wizz 1-3 | Random pause between requests |
 | `google_window_days` | 31 | Days per calendar request (7 to 61); longer ones failed more often |
 | `google_detail_pages` | 10 | Pages per run for flight times of the cheapest trips |

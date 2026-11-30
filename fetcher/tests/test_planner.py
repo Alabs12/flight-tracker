@@ -231,7 +231,7 @@ def test_kiwi_volume_stays_polite():
     cheap = {(o, f"X{i:02d}"): Decimal(30) for o in ("BSL", "SXB", "FKB") for i in range(40)}
     tasks = [t for t in build_tasks(plan([tunisia(), explore(max_stops=1)], cheapest=cheap, connecting=cheap)) if t.source == "kiwi"]
     assert sum(24 / t.interval_h for t in tasks) < 600
-    assert CFG.max_requests["kiwi"] * 24 == 600
+    assert CFG.max_requests["kiwi"] * 24 >= 600
 
 
 def test_tunisair_candidates_are_probed_slowly_then_followed():

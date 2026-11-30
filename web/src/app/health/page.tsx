@@ -47,7 +47,7 @@ export default async function HealthPage() {
         {limit > 0 ? (
           <Tile label="Actions minutes this month" value={`${minutes.used}`} note={`about ${minutes.projected} projected, ${limit} free`} warn={minutes.projected > warn ? `Projected above ${warn}: lower the budget in Settings` : undefined} />
         ) : (
-          <Tile label="Actions minutes this month" value={`${minutes.used}`} note="unlimited (public repo)" />
+          <Tile label="Actions minutes" value="unlimited" note="public repo" />
         )}
         {cuLimit > 0 && (
           <Tile

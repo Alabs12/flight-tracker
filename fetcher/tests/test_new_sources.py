@@ -12,7 +12,7 @@ from conftest import FIXTURES
 
 from flight_tracker.config import AppConfig
 from flight_tracker.fx import Fx
-from flight_tracker.http import BROWSER_AGENT, USER_AGENT, CircuitBreaker, PoliteClient, SourceBlocked, SourceError, Throttled
+from flight_tracker.http import BROWSER_AGENT, USER_AGENT, CircuitBreaker, NotServed, PoliteClient, SourceBlocked, SourceError, Throttled
 from flight_tracker.replay import ReplayTransport, answer_kiwi
 from flight_tracker.sources import build_sources
 from flight_tracker.sources.kiwi import KiwiSource, bag_text, parse
@@ -161,6 +161,30 @@ def test_volotea_discovers_direct_markets_only():
     src = make(VoloteaSource, ReplayTransport(FIXTURES / "worker"))
     assert {r.dest for r in src.discover_routes("SXB").routes} == {"TLS", "BOD"}  # ZRH is a connection market
     assert src.discover_routes("BSL").routes == [] and src.http.requests == 1
+
+
+def test_volotea_file_names_are_alphabetical():
+    asked = []
+
+    def handler(request):
+        asked.append(request.url.path.rsplit("/", 1)[1])
+        row = {
+            "Departure": "202704171750", "Arrival": "202704172010", "FlightNumber": "1", "AvailableSeats": 4, "ConnectionInformation": [],
+            "Prices": [{"Price": 30, "PriceWithFee": 31, "FareType": "R", "Currency": "EUR"}],
+        }  # fmt: skip
+        ok = asked[-1] == "AGP-SXB_schedule.json"
+        return httpx.Response(200 if ok else 404, json={"AGP-SXB": [row, row], "SXB-AGP": [row]})
+
+    out, back = make(VoloteaSource, httpx.MockTransport(handler)).fetch_pair("SXB", "AGP")
+    assert asked == ["AGP-SXB_schedule.json"]
+    assert (len(out), out[0].origin, len(back), back[0].origin) == (1, "SXB", 2, "AGP")
+
+
+def test_volotea_404_means_not_served():
+    with pytest.raises(NotServed):
+        make(VoloteaSource, serve({}, 404)).fetch_pair("SXB", "AGP")
+    with pytest.raises(SourceError):
+        make(VoloteaSource, serve({}, 500)).fetch_pair("SXB", "AGP")
 
 
 def test_volotea_rejects_a_foreign_file():

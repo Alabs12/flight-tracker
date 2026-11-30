@@ -176,6 +176,15 @@ def save_discovery(conn: Conn, source: str, origin: str, routes: Sequence[Route]
         )
 
 
+def deactivate_route(conn: Conn, source: str, origin: str, dest: str) -> None:
+    """Both directions, with their fares. The weekly discovery brings the route back if the source lists it again."""
+    both = {"s": source, "a": origin, "b": dest}
+    where = "source = %(s)s AND (origin, dest) IN ((%(a)s, %(b)s), (%(b)s, %(a)s))"
+    with conn.transaction():
+        conn.execute(f"UPDATE routes SET status = 'inactive' WHERE {where}", both)
+        conn.execute(f"UPDATE fares SET active = false WHERE {where} AND active", both)
+
+
 def refresh_routes_from_fares(conn: Conn, now: datetime) -> None:
     """Learns operating weekdays, promotes candidates with a direct fare, demotes routes silent for 45 days."""
     conn.execute(
