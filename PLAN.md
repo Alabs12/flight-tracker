@@ -194,7 +194,7 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 > | Phase | Verified live (from the laptop) | Fixtures or local only | Open until deployed |
 > |---|---|---|---|
 > | 0 | Ryanair, Wizz, Google pages and calendar, easyJet 403 | | ☐ probe from a GitHub runner (the gate), ☐ scheduled runs fire |
-> | 1 | Full 9-minute run with default settings: 210 requests, 815 fares | Change-only history over days | ☐ Neon, ☐ 3 days of scheduled runs |
+> | 1 | Full 9-minute run: 210 requests, 815 fares (before the final scheduling order and the 31-day Google window) | Change-only history over days | ☐ Neon, ☐ 3 days of scheduled runs |
 > | 2 | Tunisia trips from live prices (open-jaw included) | Telegram against a fake API, low and drop alerts | ☐ first real alert |
 > | 3 | Web app in Chrome, desktop and phone width, live data | "Refresh now" only up to the missing token | ☐ Vercel, ☐ real workflow_dispatch |
 > | 4 | Explore with Ryanair and Wizz (cheapest €41.98) | Google time-filtered calendars in the pipeline | ☐ Google Explore coverage over several days |

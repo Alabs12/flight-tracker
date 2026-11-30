@@ -5,8 +5,8 @@ fill in the last column. Datacenter addresses are often treated more strictly th
 
 | Source | Live from laptop | Used for | From GitHub runner |
 |---|---|---|---|
-| Ryanair | ✅ 360+ requests, 0 errors | Explore from FKB and BSL, hub legs | ☐ |
-| Wizz Air | ✅ 150+ requests, 0 errors | Explore from BSL and FKB | ☐ |
+| Ryanair | ✅ 300+ adapter requests, 0 errors | Explore from FKB and BSL, hub legs | ☐ |
+| Wizz Air | ✅ 130+ adapter requests, 0 errors | Explore from BSL and FKB | ☐ |
 | Google Flights, result pages | ✅ every request with the cookie | Flight details, Tunisia fallback | ☐ |
 | Google Flights, calendar | ⚠️ works, rate-limited quickly | Tunisia, Explore for easyJet, Vueling, Volotea ... | ☐ |
 | easyJet | ❌ 403 bot protection | covered by Google Flights | ☐ |
