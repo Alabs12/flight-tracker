@@ -1,0 +1,382 @@
+"""Decides what to fetch now: tiered freshness (PLAN §7), only useful days, cheap routes first."""
+
+from __future__ import annotations
+
+from collections.abc import Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from typing import Any, Literal
+
+from .config import AppConfig
+from .models import OriginTimes, Route, Watch
+from .sources.base import month_end, months_between
+from .sources.google_flights import hour_filter
+from .vacation import is_working_day
+
+Kind = Literal[
+    "google_calendar", "google_connecting", "ryanair_month", "ryanair_day", "ryanair_returns", "ryanair_hub", "wizz_pair", "discover",
+]  # fmt: skip
+
+# Lower number = fetched earlier in the run.
+P_DISCOVER, P_TUNISIA, P_TUNISIA_CHEAP, P_EXPLORE, P_CONNECTING, P_HUB, P_CANDIDATE = 0, 10, 20, 30, 40, 50, 60
+
+
+@dataclass
+class Task:
+    key: str
+    source: str
+    kind: Kind
+    args: dict[str, Any]
+    interval_h: float
+    priority: int
+    overdue: float = field(default=0.0, compare=False)
+
+    @property
+    def order(self) -> date:
+        """Nearest travel date first, so that the first runs complete whole weekends."""
+        a = self.args
+        return a.get("day") or a.get("date_from") or a.get("out_from") or date.min
+
+
+@dataclass(frozen=True)
+class Window:
+    start: date
+    end: date
+    tier: int
+    index: int
+
+
+def tier_of(offset_days: int, config: AppConfig) -> int:
+    if offset_days <= config.tier1_days:
+        return 1
+    return 2 if offset_days <= config.tier2_days else 3
+
+
+def tier_hours(tier: int, config: AppConfig) -> float:
+    return {1: config.tier1_hours, 2: config.tier2_hours, 3: config.tier3_hours}[tier]
+
+
+def rolling_windows(today: date, config: AppConfig, size: int = 60) -> list[Window]:
+    """[0..60] [61..120] [121..180] [181..240] ...: never crosses a tier border."""
+    out: list[Window] = []
+    start = 0
+    while start <= config.horizon_days:
+        border = next((b for b in (config.tier1_days, config.tier2_days, config.horizon_days) if start <= b), config.horizon_days)
+        end = min(start + (size if start == 0 else size - 1), border)
+        out.append(Window(today + timedelta(days=start), today + timedelta(days=end), tier_of(start, config), len(out)))
+        start = end + 1
+    return out
+
+
+def month_windows(today: date, config: AppConfig) -> list[Window]:
+    out = []
+    for i, first in enumerate(months_between(today, today + timedelta(days=config.horizon_days))):
+        start, end = max(first, today), min(month_end(first), today + timedelta(days=config.horizon_days))
+        out.append(Window(start, end, tier_of((start - today).days, config), i))
+    return out
+
+
+@dataclass
+class Needs:
+    """What the active watches need, merged."""
+
+    tunisia_origins: set[str] = field(default_factory=set)
+    tunisia_dests: set[str] = field(default_factory=set)
+    cheap_only_origins: set[str] = field(default_factory=set)
+    explore_origins: set[str] = field(default_factory=set)
+    explore_dests: set[str] | None = field(default_factory=set)  # None = anywhere
+    out_slots: dict[int, set[str]] = field(default_factory=dict)  # weekday -> {'after_work', 'half_day', 'any'}
+    ret_dows: set[int] = field(default_factory=set)
+    max_price: Decimal = Decimal(0)
+    hubs_wanted: bool = False
+    interesting: set[str] = field(default_factory=set)
+
+    @classmethod
+    def from_watches(cls, watches: Iterable[Watch], core: set[str]) -> Needs:
+        n = cls()
+        for w in watches:
+            if not w.active:
+                continue
+            if w.mode == "tunisia":
+                n.tunisia_origins |= set(w.origins)
+                n.tunisia_dests |= set(w.dests or [])
+                continue
+            n.explore_origins |= set(w.origins)
+            if w.dests is None:
+                n.explore_dests = None
+            elif n.explore_dests is not None:
+                n.explore_dests |= set(w.dests)
+            for p in w.enabled_patterns():
+                for dow in p.out_dow or range(1, 8):
+                    n.out_slots.setdefault(dow, set()).add(p.depart)
+                n.ret_dows |= set(p.ret_dow or range(1, 8))
+            n.max_price = max(n.max_price, w.max_price_eur)
+            n.hubs_wanted |= w.max_stops > 0
+            if w.max_stops > 0:
+                n.interesting |= set(w.interesting_dests)
+        n.cheap_only_origins = n.tunisia_origins - core
+        return n
+
+    @property
+    def every_day(self) -> bool:
+        """Custom patterns: month calendars are cheaper than single-day searches."""
+        return len(self.out_slots) > 4 or len(self.ret_dows) > 4
+
+    def wants(self, iata: str) -> bool:
+        return self.explore_dests is None or iata in self.explore_dests
+
+
+@dataclass
+class PlanInput:
+    today: date
+    now: datetime
+    config: AppConfig
+    watches: list[Watch]
+    routes: list[Route]
+    origin_times: dict[str, OriginTimes]
+    core_origins: set[str]
+    cheapest: dict[tuple[str, str], Decimal] = field(default_factory=dict)
+    state: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+
+def out_hours(origin: str, needs: Needs, times: dict[str, OriginTimes]) -> set[int | None]:
+    """Departure-hour filters needed for outbound calendars from this origin."""
+    slots = set().union(*needs.out_slots.values()) if needs.out_slots else set()
+    t = times.get(origin)
+    hours: set[int | None] = set()
+    for slot in slots:
+        if slot == "any" or t is None:
+            hours.add(None)
+        else:
+            hours.add(hour_filter(t.after_work if slot == "after_work" else t.half_day))
+    return hours
+
+
+def build_tasks(inp: PlanInput) -> list[Task]:
+    """All tasks, due or not."""
+    needs = Needs.from_watches(inp.watches, inp.core_origins)
+    tasks = [*_discover(inp, needs), *_google(inp, needs), *_ryanair(inp, needs), *_wizz(inp, needs)]
+    unique: dict[str, Task] = {}
+    for task in tasks:
+        if task.source in inp.config.disabled_sources:
+            continue
+        known = unique.get(task.key)
+        if known is None or task.priority < known.priority:
+            unique[task.key] = task
+    return list(unique.values())
+
+
+def due_tasks(inp: PlanInput, tasks: list[Task] | None = None) -> list[Task]:
+    """Due tasks in fetch order: priority class, then the most overdue ones."""
+    due = []
+    for task in tasks if tasks is not None else build_tasks(inp):
+        row = inp.state.get(task.key)
+        last = row["last_ok_at"] if row else None
+        if last is None:
+            task.overdue = 1000.0 - (row["fails"] * 50 if row else 0)  # never fetched; repeated failures sink
+        else:
+            task.overdue = (inp.now - last).total_seconds() / 3600 / task.interval_h
+            if task.overdue < 1:
+                continue
+        due.append(task)
+    due.sort(key=lambda t: (t.priority, -t.overdue, t.order, t.key))
+    return due
+
+
+def _is_expensive(inp: PlanInput, a: str, b: str, limit: Decimal) -> bool:
+    out, back = inp.cheapest.get((a, b)), inp.cheapest.get((b, a))
+    return out is not None and back is not None and out + back > limit * Decimal(str(inp.config.expensive_route_factor))
+
+
+def _discover(inp: PlanInput, needs: Needs) -> list[Task]:
+    origins = needs.explore_origins | needs.tunisia_origins
+    return [Task(f"discover:{s}:{o}", s, "discover", {"origin": o}, 24 * 7, P_DISCOVER) for s in ("ryanair", "wizz") for o in sorted(origins)]
+
+
+def _google(inp: PlanInput, needs: Needs) -> list[Task]:
+    cfg, tasks = inp.config, []
+    windows = rolling_windows(inp.today, cfg)
+    routes = {(r.origin, r.dest): r for r in inp.routes if r.source == "google"}
+
+    def add(route: Route, w: Window, hour: int | None, priority: int, hours: float, dows: set[int] | None) -> None:
+        slot = "day" if hour is None else f"from{hour:02d}"
+        tasks.append(
+            Task(
+                key=f"google:{route.origin}-{route.dest}:{slot}:w{w.index}",
+                source="google",
+                kind="google_calendar",
+                args={
+                    "origin": route.origin, "dest": route.dest, "date_from": w.start, "date_to": w.end, "hour": hour,
+                    "dows": sorted(dows) if dows else None, "carrier": route.carrier if len(route.carrier) == 2 else "",
+                },
+                interval_h=hours,
+                priority=priority + w.tier,
+            )
+        )  # fmt: skip
+
+    for o in sorted(needs.tunisia_origins):
+        base = P_TUNISIA_CHEAP if o in needs.cheap_only_origins else P_TUNISIA
+        for d in sorted(needs.tunisia_dests):
+            out, back = routes.get((o, d)), routes.get((d, o))
+            if out is None:
+                continue
+            if out.status == "candidate":  # route discovery: outbound only, slowly
+                for w in windows:
+                    add(out, w, None, P_CANDIDATE - 5, 24 * 14, None)
+                continue
+            for w in windows:
+                add(out, w, None, base, tier_hours(w.tier, cfg), None)
+                if back is not None:
+                    add(back, w, None, base, tier_hours(w.tier, cfg), None)
+
+    for (o, d), out in sorted(routes.items()):
+        if o not in needs.explore_origins or not needs.wants(d) or d in needs.explore_origins:
+            continue
+        if out.scope == "tunisia" and o in needs.tunisia_origins and d in needs.tunisia_dests:
+            # Unfiltered calendar is fetched above; only the departure-time slots are missing.
+            if out.status == "active":
+                for hour in sorted(h for h in out_hours(o, needs, inp.origin_times) if h is not None):
+                    for w in windows:
+                        add(out, w, hour, P_EXPLORE, tier_hours(w.tier, cfg) * 3, set(needs.out_slots))
+            continue
+        back = routes.get((d, o))
+        candidate = out.status == "candidate"
+        priority = P_CANDIDATE if candidate else P_EXPLORE
+        slow = cfg.expensive_route_slowdown if _is_expensive(inp, o, d, needs.max_price) else 1.0
+        for w in windows if not candidate else windows[:3]:
+            hours = 24 * 14 if candidate else tier_hours(w.tier, cfg) * slow
+            for slot_hour in sorted(out_hours(o, needs, inp.origin_times), key=lambda h: -1 if h is None else h):
+                add(out, w, slot_hour, priority, hours, set(needs.out_slots))
+            if back is not None and not candidate:
+                add(back, w, None, priority, hours, needs.ret_dows)
+
+    for d in sorted(needs.interesting):
+        for friday in _weekends(inp.today, min(cfg.tier1_days, 60)):
+            for o in sorted(needs.explore_origins):
+                for day, a, b in _connecting_days(friday, o, d, needs):
+                    tasks.append(
+                        Task(
+                            f"google:c:{a}-{b}:{day}", "google", "google_connecting",
+                            {"origin": a, "dest": b, "day": day, "hours": sorted(h for h in out_hours(o, needs, inp.origin_times) if h is not None) if a == o else []},
+                            72, P_CONNECTING,
+                        )
+                    )  # fmt: skip
+    return tasks
+
+
+def _connecting_days(friday: date, origin: str, dest: str, needs: Needs) -> list[tuple[date, str, str]]:
+    out = [(friday + timedelta(days=d - 5), origin, dest) for d in sorted(needs.out_slots) if 4 <= d <= 5]
+    back = [(friday + timedelta(days=2 if d == 7 else 3), dest, origin) for d in sorted(needs.ret_dows) if d in (7, 1)]
+    return out + back
+
+
+def _weekends(today: date, horizon: int) -> list[date]:
+    first = today + timedelta(days=(4 - today.weekday()) % 7)
+    return [first + timedelta(days=7 * i) for i in range((horizon // 7) + 1) if first + timedelta(days=7 * i) <= today + timedelta(days=horizon)]
+
+
+def _ryanair(inp: PlanInput, needs: Needs) -> list[Task]:
+    cfg, tasks = inp.config, []
+    routes = [r for r in inp.routes if r.source == "ryanair"]
+    served = {r.origin for r in routes}
+
+    def month_tasks(pairs: Iterable[tuple[str, str]], priority: int, limit: Decimal | None) -> None:
+        for a, b in sorted(pairs):
+            slow = cfg.expensive_route_slowdown if limit is not None and _is_expensive(inp, a, b, limit) else 1.0
+            for w in month_windows(inp.today, cfg):
+                tasks.append(
+                    Task(
+                        f"ryanair:{a}-{b}:{w.start:%Y-%m}", "ryanair", "ryanair_month",
+                        {"origin": a, "dest": b, "date_from": w.start, "date_to": w.end},
+                        tier_hours(w.tier, cfg) * slow, priority + w.tier,
+                    )
+                )  # fmt: skip
+
+    tunisia = {
+        (r.origin, r.dest)
+        for r in routes
+        if (r.origin in needs.tunisia_origins and r.dest in needs.tunisia_dests)
+        or (r.dest in needs.tunisia_origins and r.origin in needs.tunisia_dests)
+    }
+    month_tasks(tunisia, P_TUNISIA, None)
+
+    origins = sorted(needs.explore_origins & served)
+    if needs.every_day:
+        month_tasks(
+            {
+                (r.origin, r.dest)
+                for r in routes
+                if (r.origin in needs.explore_origins and needs.wants(r.dest)) or (r.dest in needs.explore_origins and needs.wants(r.origin))
+            },
+            P_EXPLORE,
+            needs.max_price,
+        )
+    if origins and needs.out_slots:
+        for offset in range(cfg.horizon_days + 1):
+            day = inp.today + timedelta(days=offset)
+            tier, dow = tier_of(offset, cfg), day.isoweekday()
+            for o in origins:
+                for slot in sorted(needs.out_slots.get(dow, ())):
+                    if needs.every_day and slot == "any":
+                        continue  # covered by the month calendars
+                    dep_from = _threshold(slot, o, day, inp.origin_times)
+                    label = f"{dep_from:%H%M}" if dep_from else "any"
+                    tasks.append(
+                        Task(
+                            f"ryanair:day:{o}:{day}:{label}",
+                            "ryanair",
+                            "ryanair_day",
+                            {"origin": o, "day": day, "dep_from": dep_from},
+                            tier_hours(tier, cfg),
+                            P_EXPLORE + tier,
+                        )
+                    )
+                if dow in needs.ret_dows and not needs.every_day:
+                    tasks.append(
+                        Task(f"ryanair:ret:{o}:{day}", "ryanair", "ryanair_returns", {"home": o, "day": day}, tier_hours(tier, cfg), P_EXPLORE + tier)
+                    )
+
+    if needs.hubs_wanted and needs.out_slots:
+        for hub in cfg.hubs:
+            for friday in _weekends(inp.today, cfg.hub_horizon_days):
+                tier = tier_of((friday - inp.today).days, cfg)
+                for back, label in ((friday + timedelta(days=2), "sun"), (friday + timedelta(days=3), "mon")):
+                    if back.isoweekday() not in needs.ret_dows:
+                        continue
+                    tasks.append(
+                        Task(
+                            f"ryanair:hub:{hub}:{friday}:{label}", "ryanair", "ryanair_hub",
+                            {"hub": hub, "out_from": friday, "out_to": friday + timedelta(days=1), "in_from": back, "in_to": back, "max_price": needs.max_price},
+                            cfg.tier2_hours * (1 if tier == 1 else 3), P_HUB + tier,
+                        )
+                    )  # fmt: skip
+    return tasks
+
+
+def _threshold(slot: str, origin: str, day: date, times: dict[str, OriginTimes]) -> time | None:
+    if slot == "any" or not is_working_day(day) or origin not in times:
+        return None
+    return times[origin].after_work if slot == "after_work" else times[origin].half_day
+
+
+def _wizz(inp: PlanInput, needs: Needs) -> list[Task]:
+    cfg, tasks = inp.config, []
+    for r in sorted((r for r in inp.routes if r.source == "wizz"), key=lambda r: (r.origin, r.dest)):
+        tunisia = r.origin in needs.tunisia_origins and r.dest in needs.tunisia_dests
+        explore = r.origin in needs.explore_origins and needs.wants(r.dest) and bool(needs.out_slots)
+        if not tunisia and not explore:
+            continue
+        slow = 1.0 if tunisia or not _is_expensive(inp, r.origin, r.dest, needs.max_price) else cfg.expensive_route_slowdown
+        for w in month_windows(inp.today, cfg):
+            tasks.append(
+                Task(
+                    f"wizz:{r.origin}-{r.dest}:{w.start:%Y-%m}", "wizz", "wizz_pair",
+                    {
+                        "origin": r.origin, "dest": r.dest, "date_from": w.start, "date_to": w.end,
+                        "out_dows": None if tunisia else sorted(needs.out_slots), "ret_dows": None if tunisia else sorted(needs.ret_dows),
+                    },
+                    tier_hours(w.tier, cfg) * slow, (P_TUNISIA if tunisia else P_EXPLORE) + w.tier,
+                )
+            )  # fmt: skip
+    return tasks

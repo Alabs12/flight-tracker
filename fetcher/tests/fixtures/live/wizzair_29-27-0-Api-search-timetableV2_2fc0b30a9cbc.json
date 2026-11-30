@@ -1,0 +1,6 @@
+{
+ "url": "https://be.wizzair.com/29.27.0/Api/search/timetableV2",
+ "status": 200,
+ "content_type": "application/json; charset=utf-8",
+ "body": "{\"outboundFlights\":[{\"departureStation\":\"FKB\",\"arrivalStation\":\"BEG\",\"departureDate\":\"2026-11-30T14:35:00\",\"price\":{\"amount\":114.99,\"currencyCode\":\"EUR\",\"exchangedAmount\":null,\"exchangedCurrencyCode\":null},\"originalPrice\":{\"amount\":114.99,\"currencyCode\":\"EUR\",\"exchangedAmount\":null,\"exchangedCurrencyCode\":null},\"priceType\":\"price\",\"departureDates\":[{\"date\":\"2026-11-30T14:35:00\",\"isCheapestOfTheDay\":true}],\"hasMacFlight\":false,\"appliedCouponCode\":null}],\"returnFlights\":[]}"
+}

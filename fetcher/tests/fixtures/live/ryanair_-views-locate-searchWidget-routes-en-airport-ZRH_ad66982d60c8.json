@@ -1,0 +1,6 @@
+{
+ "url": "https://www.ryanair.com/api/views/locate/searchWidget/routes/en/airport/ZRH",
+ "status": 404,
+ "content_type": "application/xml",
+ "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>views/locate/searchWidget/routes/en/airport/ZRH</Key><RequestId>4BXNV2RSBWSJ19M7</RequestId><HostId>sq9aF9h+IRrie9C+MJeWv6ZMyur7wdpXdaBAeN+QAD7ocy9vxORnmTA+Ii0nkjTB0FdTPwM0i1924DfCxggropLVH1eJVC/i</HostId></Error>"
+}

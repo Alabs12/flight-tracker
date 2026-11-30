@@ -1,0 +1,455 @@
+"""One fetch run: plan -> fetch within the time budget -> build trips -> alert -> log."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
+
+import httpx
+
+from . import db
+from .alerts import Alert, dedupe, evaluate, split_top
+from .config import AppConfig, Env
+from .fx import Fx, fetch_ecb
+from .http import BudgetExceeded, SourceError
+from .models import AirportInfo, Watch
+from .planner import Needs as PlanNeeds
+from .planner import PlanInput, Task, due_tasks, out_hours
+from .sources import FETCH_ORDER, build_sources
+from .sources.base import Source
+from .sources.google_flights import GoogleFlightsSource
+from .sources.ryanair import RyanairSource
+from .sources.wizz import WizzSource
+from .telegram import Telegram, TelegramError, alert_buttons, format_alert, format_summary
+from .trips import EngineContext, Trip, build_trips
+
+log = logging.getLogger(__name__)
+BERLIN = ZoneInfo("Europe/Berlin")
+DETAIL_RESERVE_S = 60  # kept free inside the budget for Google detail pages
+
+
+@dataclass
+class SourceStats:
+    due: int = 0
+    done: int = 0
+    failed: int = 0
+    seen: int = 0
+    changed: int = 0
+    last_error: str = ""
+    seconds: float = 0.0
+
+    @property
+    def status(self) -> str:
+        if self.done == 0 and self.failed == 0:
+            return "skipped"
+        if self.done == 0:
+            return "failed"
+        return "partial" if self.failed else "ok"
+
+
+@dataclass
+class RunResult:
+    stats: dict[str, SourceStats] = field(default_factory=dict)
+    trips: dict[int, int] = field(default_factory=dict)
+    alerts_sent: int = 0
+    alerts_new: int = 0
+    notes: list[str] = field(default_factory=list)
+
+
+class Runner:
+    def __init__(
+        self,
+        conn: db.Conn,
+        env: Env,
+        *,
+        now: datetime | None = None,
+        transport: httpx.BaseTransport | None = None,
+        telegram: Telegram | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        budget: int | None = None,
+        config: AppConfig | None = None,
+    ) -> None:
+        self.conn = conn
+        self.env = env
+        self._fixed_now = now
+        self.transport = transport
+        self.sleep = sleep
+        self.clock = clock
+        self.started = clock()
+        self.config = config or db.load_config(conn)
+        if budget is not None:
+            self.config.run_budget_seconds = budget
+        self.airports: dict[str, AirportInfo] = db.load_airports(conn)
+        self.telegram = telegram or (Telegram(env.telegram_bot_token) if env.telegram_bot_token else None)
+        self.result = RunResult()
+
+    @property
+    def now(self) -> datetime:
+        """Frozen in tests (`--now`), otherwise the real time."""
+        return self._fixed_now or datetime.now(ZoneInfo("UTC"))
+
+    @property
+    def today(self) -> date:
+        return self.now.astimezone(BERLIN).date()
+
+    def elapsed(self) -> float:
+        return self.clock() - self.started
+
+    # --- whole run -------------------------------------------------------------------------------
+
+    def run(self, kind: str = "fetch") -> RunResult:
+        group = uuid.uuid4()
+        total_id = db.start_run(self.conn, group, kind, self.env.trigger, "total", self.now)
+        requests = errors = 0
+        try:
+            if kind == "fetch":
+                sources = build_sources(self.config, self.airports, self._fx(), transport=self.transport, sleep=self.sleep)
+                try:
+                    self._fetch_all(sources)
+                    self._enrich(sources["google"])
+                finally:
+                    for name in FETCH_ORDER:
+                        stats = self.result.stats.get(name, SourceStats())
+                        requests += sources[name].requests
+                        errors += stats.failed
+                        run_id = db.start_run(self.conn, group, kind, self.env.trigger, name, self.now)
+                        db.finish_run(
+                            self.conn, run_id, stats.status, stats.seconds, requests=sources[name].requests, errors=stats.failed,
+                            tasks_done=stats.done, tasks_due=stats.due, fares_seen=stats.seen, fares_changed=stats.changed,
+                            notes=stats.last_error[:400],
+                        )  # fmt: skip
+                    for source in sources.values():
+                        source.close()
+                db.refresh_routes_from_fares(self.conn, self.now)
+                db.snapshot_medians(self.conn, self.now)
+                self._health()
+            trips = self._compute_trips()
+            self._alert(trips)
+        except Exception as exc:
+            db.finish_run(
+                self.conn, total_id, "failed", self.elapsed(), requests=requests, errors=errors + 1, notes=f"{type(exc).__name__}: {exc}"[:400]
+            )
+            raise
+        every = self.result.stats.values()
+        if any(s.status == "failed" for s in every) and not any(s.done for s in every):
+            status = "failed"
+        else:
+            status = "partial" if any(s.failed for s in every) else "ok"
+        db.finish_run(
+            self.conn, total_id, status, self.elapsed(), requests=requests, errors=errors,
+            tasks_done=sum(s.done for s in every), tasks_due=sum(s.due for s in every), fares_seen=sum(s.seen for s in every),
+            fares_changed=sum(s.changed for s in every), alerts=self.result.alerts_sent, notes="; ".join(self.result.notes)[:400],
+        )  # fmt: skip
+        return self.result
+
+    def _fx(self) -> Fx:
+        rates, updated = db.load_fx(self.conn)
+        if updated is None or self.now - updated > timedelta(hours=20):
+            fresh = fetch_ecb(self.transport)
+            if fresh:
+                db.save_fx(self.conn, fresh, self.now)
+                rates = fresh
+        return Fx(rates)
+
+    # --- fetching --------------------------------------------------------------------------------
+
+    def plan_input(self) -> PlanInput:
+        core = {r["iata"] for r in self.conn.execute("SELECT iata FROM airports WHERE origin_group = 'core'")}
+        return PlanInput(
+            today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
+            origin_times=db.load_origin_times(self.conn), core_origins=core,
+            cheapest=db.cheapest_by_route(self.conn, self.today), state=db.load_fetch_state(self.conn),
+        )  # fmt: skip
+
+    def _fetch_all(self, sources: dict[str, Source]) -> None:
+        """One source at a time. Unused time of one source goes to the next ones."""
+        budget = self.config.run_budget_seconds - DETAIL_RESERVE_S
+        used_share = 0.0
+        for name in FETCH_ORDER:
+            stats = self.result.stats.setdefault(name, SourceStats())
+            used_share += self.config.source_shares.get(name, 0.25)
+            deadline = budget * min(1.0, used_share)
+            began = self.clock()
+            try:
+                self._discover(sources[name], stats, deadline)
+                self._fetch_source(sources[name], stats, deadline)
+            except Exception as exc:  # one broken source never fails the run
+                log.exception("source %s crashed", name)
+                stats.failed += 1
+                stats.last_error = f"{type(exc).__name__}: {exc}"
+            stats.seconds = self.clock() - began
+            log.info(
+                "%s: %s, %d/%d tasks, %d failed, %d fares, %d changed, %d requests",
+                name,
+                stats.status,
+                stats.done,
+                stats.due,
+                stats.failed,
+                stats.seen,
+                stats.changed,
+                sources[name].requests,
+            )
+
+    def _discover(self, source: Source, stats: SourceStats, deadline: float) -> None:
+        tasks = [t for t in due_tasks(self.plan_input()) if t.source == source.name and t.kind == "discover"]
+        self._work(source, tasks, stats, deadline)
+
+    def _fetch_source(self, source: Source, stats: SourceStats, deadline: float) -> None:
+        tasks = [t for t in due_tasks(self.plan_input()) if t.source == source.name and t.kind != "discover"]
+        self._work(source, tasks, stats, deadline)
+
+    def _work(self, source: Source, tasks: list[Task], stats: SourceStats, deadline: float) -> None:
+        stats.due += len(tasks)
+        for task in tasks:
+            if self.elapsed() >= deadline:
+                log.info("%s: time share used up", source.name)
+                return
+            if source.breaker.open:
+                stats.last_error = stats.last_error or source.breaker.reason
+                log.warning("%s: circuit open (%s)", source.name, source.breaker.reason)
+                return
+            try:
+                seen, changed = self.execute(source, task)
+            except BudgetExceeded:
+                log.info("%s: request cap reached", source.name)
+                return
+            except SourceError as exc:
+                source.breaker.error(exc)
+                stats.failed += 1
+                stats.last_error = f"{task.key}: {type(exc).__name__}: {exc}"
+                log.warning("%s", stats.last_error)
+                db.save_fetch_state(self.conn, task.key, self.now, ok=False)
+                continue
+            except (KeyError, ValueError, TypeError, IndexError, AttributeError) as exc:
+                source.breaker.error(exc)  # the answer changed its shape
+                stats.failed += 1
+                stats.last_error = f"{task.key}: unexpected answer ({type(exc).__name__}: {exc})"
+                log.warning("%s", stats.last_error)
+                db.save_fetch_state(self.conn, task.key, self.now, ok=False)
+                continue
+            source.breaker.ok()
+            stats.done += 1
+            stats.seen += seen
+            stats.changed += changed
+            db.save_fetch_state(self.conn, task.key, self.now, ok=True, count=seen)
+
+    def execute(self, source: Source, task: Task) -> tuple[int, int]:
+        """Runs one task: request, retire contradicted fares, store. Returns (seen, changed)."""
+        a = task.args
+        if task.kind == "discover":
+            found = source.discover_routes(a["origin"])
+            db.save_discovery(self.conn, source.name, a["origin"], found.routes, found.stations, self.now)
+            return 0, 0
+
+        if task.kind == "google_calendar":
+            assert isinstance(source, GoogleFlightsSource)
+            fares = source.calendar(a["origin"], a["dest"], a["date_from"], a["date_to"], dep_from_hour=a["hour"], carrier=a["carrier"])
+            slot = None if a["hour"] is None else f"from{a['hour']:02d}"
+            db.retire_missing(self.conn, source.name, a["origin"], a["dest"], a["date_from"], a["date_to"], fares, slot)
+            if a["dows"]:
+                fares = [f for f in fares if f.dep_date.isoweekday() in a["dows"]]
+            return db.upsert_fares(self.conn, fares, self.now)
+
+        if task.kind == "google_connecting":
+            assert isinstance(source, GoogleFlightsSource)
+            fares = source.day_page(a["origin"], a["dest"], a["day"], hours=a["hours"], max_stops=2)
+            return db.upsert_fares(self.conn, fares, self.now)
+
+        if task.kind == "wizz_pair":
+            assert isinstance(source, WizzSource)
+            out, back = source.fetch_pair(a["origin"], a["dest"], a["date_from"], a["date_to"])
+            db.retire_missing(self.conn, source.name, a["origin"], a["dest"], a["date_from"], a["date_to"], out)
+            db.retire_missing(self.conn, source.name, a["dest"], a["origin"], a["date_from"], a["date_to"], back)
+            wanted = [f for f in out if not a["out_dows"] or f.dep_date.isoweekday() in a["out_dows"]]
+            wanted += [f for f in back if not a["ret_dows"] or f.dep_date.isoweekday() in a["ret_dows"]]
+            return db.upsert_fares(self.conn, wanted, self.now)
+
+        assert isinstance(source, RyanairSource)
+        if task.kind == "ryanair_month":
+            fares = source.fetch_oneway(a["origin"], a["dest"], a["date_from"], a["date_to"])
+            db.retire_missing(self.conn, source.name, a["origin"], a["dest"], a["date_from"], a["date_to"], fares)
+        elif task.kind == "ryanair_day":
+            fares = source.fetch_day(a["origin"], a["day"], a["dep_from"])
+            db.retire_day(self.conn, source.name, a["origin"], a["day"], a["dep_from"], fares)
+        elif task.kind == "ryanair_returns":
+            fares = source.fetch_returns(a["home"], a["day"])
+            db.retire_cheaper(self.conn, fares)
+        else:
+            fares = source.fetch_hub_pairs(a["hub"], a["out_from"], a["out_to"], a["in_from"], a["in_to"], a["max_price"])
+        return db.upsert_fares(self.conn, fares, self.now)
+
+    # --- flight details for Google legs ----------------------------------------------------------
+
+    def _enrich(self, source: Source) -> None:
+        """Fetches times and flight numbers for the Google legs of the cheapest trips.
+
+        If the calendar was refused, the pages also refresh the known Tunisia dates (fallback).
+        """
+        assert isinstance(source, GoogleFlightsSource)
+        stats = self.result.stats["google"]
+        began = self.clock()
+        inp = self.plan_input()
+        needs = PlanNeeds.from_watches(inp.watches, inp.core_origins)
+        targets = self._detail_targets()
+        if source.breaker.open:
+            targets = list(dict.fromkeys([*targets, *self._fallback_targets(needs)]))
+            self.result.notes.append("google calendar refused, used result pages")
+        # The pages may use a few requests beyond the calendar cap; time is the hard limit.
+        source.http.max_requests = source.requests + self.config.google_detail_pages
+        for origin, dest, day in targets[: self.config.google_detail_pages]:
+            if self.elapsed() >= self.config.run_budget_seconds or source.page_breaker.open:
+                break
+            hours = sorted(h for h in out_hours(origin, needs, inp.origin_times) if h is not None)
+            try:
+                fares = source.day_page(origin, dest, day, hours=hours)
+            except BudgetExceeded:
+                break
+            except (SourceError, KeyError, ValueError, TypeError, IndexError) as exc:
+                source.page_breaker.error(exc)
+                stats.failed += 1
+                stats.last_error = f"page {origin}-{dest} {day}: {exc}"
+                log.warning("%s", stats.last_error)
+                continue
+            source.page_breaker.ok()
+            db.retire_missing(self.conn, source.name, origin, dest, day, day, fares)
+            seen, changed = db.upsert_fares(self.conn, fares, self.now)
+            stats.done += 1
+            stats.due += 1
+            stats.seen += seen
+            stats.changed += changed
+        stats.seconds += self.clock() - began
+
+    def _detail_targets(self) -> list[tuple[str, str, date]]:
+        """Google legs without details, in order of the cheapest affordable trip using them."""
+        targets: dict[tuple[str, str, date], None] = {}
+        for trip in sorted((t for _, ts in self._engine() for t in ts if t.total <= t.limit), key=lambda t: t.total):
+            for leg in (*trip.out.legs, *trip.ret.legs):
+                if leg.source == "google" and leg.dep_time is None:
+                    targets.setdefault((leg.origin, leg.dest, leg.dep_date))
+            if len(targets) >= self.config.google_detail_pages:
+                break
+        return list(targets)
+
+    def _fallback_targets(self, needs: PlanNeeds) -> list[tuple[str, str, date]]:
+        """Least recently seen known Tunisia dates, so prices keep moving while the calendar is refused."""
+        rows = self.conn.execute(
+            """SELECT origin, dest, dep_date, min(last_seen) AS seen FROM fares
+               WHERE source = 'google' AND stops = 0 AND dep_date BETWEEN %(t)s AND %(t)s::date + %(d)s
+                 AND ((origin = ANY(%(o)s) AND dest = ANY(%(x)s)) OR (origin = ANY(%(x)s) AND dest = ANY(%(o)s)))
+               GROUP BY 1, 2, 3 ORDER BY seen, dep_date LIMIT 30""",
+            {"t": self.today, "d": self.config.tier1_days, "o": sorted(needs.tunisia_origins), "x": sorted(needs.tunisia_dests)},
+        )
+        return [(r["origin"], r["dest"], r["dep_date"]) for r in rows]
+
+    # --- trips -----------------------------------------------------------------------------------
+
+    def _engine(self) -> list[tuple[Watch, list[Trip]]]:
+        ctx = EngineContext(self.config, db.load_origin_times(self.conn), self.airports, self.today)
+        legs = db.load_legs(self.conn, self.config, self.now)
+        return [(w, build_trips(w, legs, ctx)) for w in db.load_watches(self.conn)]
+
+    def _compute_trips(self) -> list[tuple[Watch, list[Trip]]]:
+        out = self._engine()
+        for watch, trips in out:
+            db.save_trips(self.conn, watch.id, trips, self.now)
+            self.result.trips[watch.id] = len(trips)
+            log.info("watch %s (%s): %d trips, cheapest %s", watch.id, watch.name, len(trips), trips[0].total if trips else "-")
+        self.conn.execute("DELETE FROM trip_cache WHERE watch_id NOT IN (SELECT id FROM watches WHERE active)")
+        return out
+
+    # --- alerts ----------------------------------------------------------------------------------
+
+    def _alert(self, computed: list[tuple[Watch, list[Trip]]]) -> None:
+        baselines = db.load_baselines(self.conn, self.now)
+        per_owner: dict[int, list[Alert]] = {}
+        for watch, trips in computed:
+            if not watch.alerts_enabled:
+                continue
+            ceiling = watch.max_price_eur * Decimal(str(self.config.alert_price_factor))
+            near = [t for t in trips if t.total <= ceiling]
+            hist = db.histories(self.conn, (x.id for t in near for x in (*t.out.legs, *t.ret.legs)))
+            found = evaluate(watch, near, hist, baselines, self.config, self.now)
+            fresh = dedupe(found, db.lowest_alerted(self.conn, watch.id), self.config.alert_redrop_eur)
+            per_owner.setdefault(watch.owner, []).extend(fresh)
+        self.result.alerts_new = sum(len(a) for a in per_owner.values())
+        if not self.result.alerts_new:
+            return
+        if self.telegram is None:
+            self.result.notes.append(f"{self.result.alerts_new} alerts not sent: TELEGRAM_BOT_TOKEN missing")
+            log.warning(self.result.notes[-1])
+            return
+        users = db.load_users(self.conn)
+        for owner, alerts in per_owner.items():
+            chat = self._chat_id(users.get(owner))
+            if not chat:
+                self.result.notes.append(f"user {owner} has no Telegram chat id")
+                continue
+            self._send_alerts(chat, alerts)
+
+    def _chat_id(self, user: dict | None) -> str:
+        if not user:
+            return ""
+        return (user["telegram_chat_id"] or "") or (self.env.telegram_chat_id if user["is_owner"] else "")
+
+    def _send_alerts(self, chat: str, alerts: list[Alert]) -> None:
+        """Top N as single messages, the rest as one summary. Only delivered alerts are remembered."""
+        assert self.telegram is not None
+        top, rest = split_top(alerts, self.config.alert_top_n)
+        fares = db.fares_by_id(self.conn, (x.id for a in top for x in (*a.trip.out.legs, *a.trip.ret.legs)))
+        try:
+            for a in top:
+                self.telegram.send(chat, format_alert(a, fares, self.airports), alert_buttons(a, fares, self.env.web_url))
+                db.record_alerts(self.conn, [(a.watch.id, a.trip.key, "+".join(a.reasons), a.trip.total, "message")], self.now)
+                self.result.alerts_sent += 1
+            if rest:
+                self.telegram.send(chat, format_summary(rest), [("Open app", self.env.web_url)] if self.env.web_url else None)
+                db.record_alerts(self.conn, [(a.watch.id, a.trip.key, "+".join(a.reasons), a.trip.total, "summary") for a in rest], self.now)
+                self.result.alerts_sent += 1
+        except TelegramError as exc:
+            self.result.notes.append(f"telegram: {exc}")
+            log.error("telegram failed: %s", exc)
+
+    # --- health ----------------------------------------------------------------------------------
+
+    def _health(self) -> None:
+        for name, stats in self.result.stats.items():
+            if stats.status == "skipped":
+                continue
+            ok = stats.status != "failed"
+            event = db.update_source_health(self.conn, name, ok, stats.last_error, self.now, self.config.source_fail_alert_runs)
+            if event is None:
+                continue
+            text = (
+                f"🔴 Source <b>{name}</b> failed {self.config.source_fail_alert_runs} runs in a row.\n<code>{_safe(stats.last_error)}</code>\nThe other sources keep working."
+                if event == "down"
+                else f"🟢 Source <b>{name}</b> works again."
+            )
+            if self._notify_owner(text):
+                db.set_health_alerted(self.conn, name, event == "down")
+        size = db.db_size_mb(self.conn)
+        limit = self.config.db_limit_mb * self.config.db_warn_pct / 100
+        if size > limit:
+            self.result.notes.append(f"database {size:.0f} MB, above {self.config.db_warn_pct}% of {self.config.db_limit_mb} MB")
+
+    def _notify_owner(self, html: str) -> bool:
+        owner = next((u for u in db.load_users(self.conn).values() if u["is_owner"]), None)
+        chat = self._chat_id(owner)
+        if self.telegram is None or not chat:
+            return False
+        try:
+            self.telegram.send(chat, html)
+        except TelegramError as exc:
+            log.error("telegram failed: %s", exc)
+            return False
+        return True
+
+
+def _safe(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")[:300]

@@ -1,0 +1,6 @@
+{
+ "url": "https://be.wizzair.com/29.27.0/Api/search/timetableV2",
+ "status": 200,
+ "content_type": "application/json; charset=utf-8",
+ "body": "{\"outboundFlights\":[],\"returnFlights\":[]}"
+}

@@ -1,0 +1,6 @@
+{
+ "url": "https://www.ryanair.com/api/farfnd/v4/oneWayFares?currency=EUR&market=en-gb&adultPaxCount=1&departureAirportIataCode=BSL&outboundDepartureDateFrom=2027-01-21&outboundDepartureDateTo=2027-01-21&outboundDepartureTimeFrom=18%3A00&outboundDepartureTimeTo=23%3A59",
+ "status": 200,
+ "content_type": "application/json",
+ "body": "{\"arrivalAirportCategories\":null,\"fares\":[],\"nextPage\":null,\"size\":0}"
+}

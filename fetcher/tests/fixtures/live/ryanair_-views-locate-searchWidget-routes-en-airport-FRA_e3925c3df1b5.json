@@ -1,0 +1,6 @@
+{
+ "url": "https://www.ryanair.com/api/views/locate/searchWidget/routes/en/airport/FRA",
+ "status": 404,
+ "content_type": "application/xml",
+ "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message><Key>views/locate/searchWidget/routes/en/airport/FRA</Key><RequestId>M21CCB0E0FD7DBCJ</RequestId><HostId>NaGfgpA2Fi7fHpZfHTCANyqJBaen7tpYPt+cxXfUvmc5yxIwEdGuysd99Vzk1Dhl3hGY/WDPvTCXvo7xezlYZEVMpbgtCYA1</HostId></Error>"
+}

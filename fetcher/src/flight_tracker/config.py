@@ -1,0 +1,126 @@
+"""Settings: secrets come from the environment, everything else from `app_settings`
+(editable in the web UI) with the defaults below. docs/CONFIG.md lists them all."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import time
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+@dataclass(frozen=True)
+class Env:
+    database_url: str
+    telegram_bot_token: str
+    telegram_chat_id: str
+    web_url: str
+    trigger: str
+
+    @classmethod
+    def load(cls) -> Env:
+        _load_dotenv(REPO_ROOT / "fetcher" / ".env")
+        get = lambda k: (os.environ.get(k) or "").strip()  # noqa: E731
+        return cls(
+            database_url=get("DATABASE_URL"),
+            telegram_bot_token=get("TELEGRAM_BOT_TOKEN"),
+            telegram_chat_id=get("TELEGRAM_CHAT_ID"),
+            web_url=get("WEB_URL").rstrip("/"),
+            trigger=get("GITHUB_EVENT_NAME") or "local",
+        )
+
+
+def _load_dotenv(path: Path) -> None:
+    """Tiny .env reader; real environment variables always win."""
+    if not path.is_file():
+        return
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        os.environ.setdefault(key.strip(), value.strip().strip("'\""))
+
+
+class AppConfig(BaseModel):
+    """Keys equal `app_settings.key`. Unknown keys are ignored, bad values fall back to the default."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    # --- horizon and freshness tiers (PLAN §7) ---
+    horizon_days: int = 400
+    tier1_days: int = 60
+    tier2_days: int = 180
+    tier1_hours: float = 4.5  # "every run": a bit less than the 6 h cron distance
+    tier2_hours: float = 22
+    tier3_hours: float = 70
+    stale_days: tuple[int, int, int] = (3, 6, 14)  # per tier: older fares are not used for trips
+
+    # --- budget and politeness ---
+    run_budget_seconds: int = 540
+    source_shares: dict[str, float] = {"google": 0.45, "ryanair": 0.30, "wizz": 0.25}
+    max_requests: dict[str, int] = {"google": 40, "ryanair": 120, "wizz": 80}
+    google_detail_pages: int = 10
+    pacing_seconds: dict[str, tuple[float, float]] = {
+        "ryanair": (1.0, 3.0),
+        "wizz": (1.0, 3.0),
+        "google": (3.0, 6.0),
+    }
+    breaker_threshold: int = 4
+    expensive_route_factor: float = 1.5  # routes whose best trip is above factor x max price ...
+    expensive_route_slowdown: float = 3.0  # ... are refreshed this many times less often
+    disabled_sources: list[str] = []
+
+    # --- vacation rules ---
+    half_day_return_arrival: time = time(10, 0)
+    night_arrival_cutoff: time = time(3, 0)  # landing before this counts as the evening before
+
+    # --- self-transfer ---
+    hubs: list[str] = ["STN", "BGY", "BCN", "BUD", "PMI"]
+    min_connection_minutes: int = 180
+    min_dest_hours: int = 12
+    hub_horizon_days: int = 120
+
+    # --- alerts ---
+    alert_redrop_eur: Decimal = Decimal("5")
+    alert_big_drop_pct: int = 25
+    alert_baseline_min_days: int = 5
+    alert_atl_min_days: int = 7
+    alert_price_factor: float = 1.25  # all_time_low / big_drop only up to factor x max price
+    alert_top_n: int = 10
+    source_fail_alert_runs: int = 3
+
+    # --- misc ---
+    pax: int = 1
+    browse_factor: float = 1.5  # trips up to factor x max price are kept for browsing
+    trips_per_out_date: int = 12
+    max_cached_trips: int = 6000
+    db_limit_mb: int = 512
+    db_warn_pct: int = 70
+    actions_minutes_limit: int = 2000
+    actions_minutes_warn: int = 1600
+    run_overhead_seconds: int = 75
+
+    @classmethod
+    def from_rows(cls, rows: dict[str, Any]) -> AppConfig:
+        good: dict[str, Any] = {}
+        for key, value in rows.items():
+            if key not in cls.model_fields:
+                continue
+            try:
+                cls(**{key: value})
+            except ValidationError:
+                continue
+            good[key] = value
+        # Dict settings are merged, so overriding one source keeps the others.
+        base = cls()
+        for key in ("source_shares", "max_requests", "pacing_seconds"):
+            if key in good:
+                good[key] = {**getattr(base, key), **good[key]}
+        return cls(**good)

@@ -1,0 +1,6 @@
+{
+ "url": "https://be.wizzair.com/29.27.0/Api/search/timetableV2",
+ "status": 200,
+ "content_type": "application/json; charset=utf-8",
+ "body": "{\"outboundFlights\":[{\"departureStation\":\"BSL\",\"arrivalStation\":\"TGM\",\"departureDate\":\"2026-11-30T20:50:00\",\"price\":{\"amount\":94.99,\"currencyCode\":\"CHF\",\"exchangedAmount\":null,\"exchangedCurrencyCode\":null},\"originalPrice\":{\"amount\":94.99,\"currencyCode\":\"CHF\",\"exchangedAmount\":null,\"exchangedCurrencyCode\":null},\"priceType\":\"price\",\"departureDates\":[{\"date\":\"2026-11-30T20:50:00\",\"isCheapestOfTheDay\":true}],\"hasMacFlight\":false,\"appliedCouponCode\":null}],\"returnFlights\":[{\"departureStation\":\"TGM\",\"arrivalStation\":\"BSL\",\"departureDate\":\"2026-11-30T19:05:00\",\"price\":{\"amount\":94.99,\"currencyCode\":\"CHF\",\"exchangedAmount\":null,\"exchangedCurrencyCode\":null},\"originalPrice\":{\"amount\":94.99,\"currencyCode\":\"CHF\",\"exchangedAmount\":null,\"exchangedCurrencyCode\":null},\"priceType\":\"price\",\"departureDates\":[{\"date\":\"2026-11-30T19:05:00\",\"isCheapestOfTheDay\":true}],\"hasMacFlight\":false,\"appliedCouponCode\":null}]}"
+}

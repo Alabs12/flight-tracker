@@ -1,0 +1,169 @@
+"""Command line: python -m flight_tracker <command>."""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import time
+from collections.abc import Callable
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from . import cleanup, db
+from .config import AppConfig, Env
+from .fx import Fx
+from .replay import RecordingTransport, ReplayTransport
+from .runner import Runner
+from .sources import build_sources
+from .telegram import Telegram, TelegramError
+
+log = logging.getLogger("flight_tracker")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="flight-tracker")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("migrate", help="apply db/migrations and seeds")
+    p.add_argument("--no-seed", action="store_true")
+
+    p = sub.add_parser("run", help="one fetch run (fetch, trips, alerts)")
+    p.add_argument("--budget", type=int, help="seconds for fetching (default: app setting)")
+    p.add_argument("--now", help="pretend it is this moment, e.g. 2026-11-30T10:00 (UTC)")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--record", type=Path, help="save real responses as fixtures")
+    mode.add_argument("--fixtures", type=Path, help="no network: answer from saved fixtures")
+
+    p = sub.add_parser("recompute", help="rebuild trips and send alerts without fetching")
+    p.add_argument("--now")
+
+    p = sub.add_parser("probe", help="test every source live and print a table")
+    p.add_argument("--only", choices=["ryanair", "wizz", "google", "easyjet"], action="append")
+    p.add_argument("--record", type=Path)
+
+    p = sub.add_parser("cleanup", help="database size report; deletes old departures only with --confirm")
+    p.add_argument("--confirm", action="store_true")
+    p.add_argument("--keep-days", type=int, default=90)
+
+    sub.add_parser("telegram-test", help="send a test message to TELEGRAM_CHAT_ID")
+    sub.add_parser("telegram-chat-id", help="list chat ids that wrote to the bot")
+
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    for noisy in ("httpx", "httpcore", "Flywizz"):  # httpx logs full URLs, including the bot token
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+    env = Env.load()
+    return {
+        "migrate": _migrate, "run": _run, "recompute": _run, "probe": _probe, "cleanup": _cleanup,
+        "telegram-test": _telegram_test, "telegram-chat-id": _telegram_chat_id,
+    }[args.command](args, env)  # fmt: skip
+
+
+def _migrate(args: argparse.Namespace, env: Env) -> int:
+    with db.connect(env.database_url) as conn:
+        for name in db.migrate(conn, seed=not args.no_seed):
+            print("applied", name)
+    return 0
+
+
+def _parse_now(text: str | None) -> datetime | None:
+    return datetime.fromisoformat(text).replace(tzinfo=ZoneInfo("UTC")) if text else None
+
+
+def _no_sleep(_seconds: float) -> None:
+    """Fixture mode needs no pacing."""
+
+
+def _run(args: argparse.Namespace, env: Env) -> int:
+    transport: RecordingTransport | ReplayTransport | None = None
+    sleep: Callable[[float], None] = time.sleep
+    if getattr(args, "record", None):
+        transport = RecordingTransport(args.record)
+    elif getattr(args, "fixtures", None):
+        transport = ReplayTransport(args.fixtures)
+        sleep = _no_sleep
+
+    with db.connect(env.database_url) as conn:
+        runner = Runner(conn, env, now=_parse_now(args.now), transport=transport, budget=getattr(args, "budget", None), sleep=sleep)
+        result = runner.run("recompute" if args.command == "recompute" else "fetch")
+    for name, s in result.stats.items():
+        print(f"{name:8} {s.status:8} tasks {s.done}/{s.due}  failed {s.failed}  fares {s.seen} ({s.changed} changed)  {s.last_error}")
+    print(f"trips per watch: {result.trips}  alerts: {result.alerts_new} new, {result.alerts_sent} messages sent")
+    for note in result.notes:
+        print("note:", note)
+    if isinstance(transport, ReplayTransport):
+        print(f"fixtures: {transport.hits} answered, {len(transport.misses)} without a fixture (empty answer)")
+    return 0  # source failures are reported on the health page, they never fail the job
+
+
+def _probe(args: argparse.Namespace, env: Env) -> int:
+    config = AppConfig()
+    config.pacing_seconds["google"] = (6.0, 9.0)
+    transport = RecordingTransport(args.record) if args.record else None
+    sources = build_sources(config, {}, Fx(), transport=transport)
+    names = args.only or ["ryanair", "wizz", "google", "easyjet"]
+    results = [r for n in names for r in sources[n].probe(date.today())]
+    print(f"\n{'source':8} {'result':6} {'check':36} detail")
+    print("-" * 110)
+    for r in results:
+        print(f"{r.source:8} {'OK' if r.ok else 'FAIL':6} {r.check:36} {r.detail}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as fh:
+            fh.write("| Source | Result | Check | Detail |\n|---|---|---|---|\n")
+            fh.writelines(f"| {r.source} | {'✅' if r.ok else '❌'} | {r.check} | {r.detail.replace('|', '/')} |\n" for r in results)
+    # easyJet is expected to be blocked; the probe fails only if a source we rely on is fully down.
+    down = [n for n in names if n != "easyjet" and not any(r.ok for r in results if r.source == n)]
+    if down:
+        print(f"\nNOT WORKING: {', '.join(down)} (see docs/sources.md)")
+    return 1 if down else 0
+
+
+def _cleanup(args: argparse.Namespace, env: Env) -> int:
+    with db.connect(env.database_url) as conn:
+        config = db.load_config(conn)
+        info = cleanup.report(conn, config)
+        print(info)
+        if args.confirm:
+            print(f"deleted {cleanup.purge(conn, datetime.now(ZoneInfo('UTC')), args.keep_days)} departed fares with their history")
+        elif info["pct"] >= config.db_warn_pct:
+            print(f"Above {config.db_warn_pct}%: nothing deleted. Run the cleanup workflow with confirm=DELETE to remove departed fares.")
+            if env.telegram_bot_token and env.telegram_chat_id:
+                Telegram(env.telegram_bot_token).send(
+                    env.telegram_chat_id,
+                    f"🗄 Database at {info['pct']}% ({info['size_mb']} MB). Run the <b>cleanup</b> workflow with confirm=DELETE to remove "
+                    f"{info['departed_fares']} departed fares and their history. Nothing was deleted.",
+                )
+    return 0
+
+
+def _telegram_test(_args: argparse.Namespace, env: Env) -> int:
+    if not env.telegram_bot_token or not env.telegram_chat_id:
+        print("Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID first.", file=sys.stderr)
+        return 1
+    try:
+        Telegram(env.telegram_bot_token).send(env.telegram_chat_id, "✅ Flight tracker can reach you.")
+    except TelegramError as exc:
+        print(f"Telegram refused: {exc}", file=sys.stderr)
+        return 1
+    print("sent")
+    return 0
+
+
+def _telegram_chat_id(_args: argparse.Namespace, env: Env) -> int:
+    if not env.telegram_bot_token:
+        print("Set TELEGRAM_BOT_TOKEN first.", file=sys.stderr)
+        return 1
+    chats = {}
+    for update in Telegram(env.telegram_bot_token).updates():
+        chat = (update.get("message") or update.get("my_chat_member") or {}).get("chat")
+        if chat:
+            chats[chat["id"]] = chat.get("first_name") or chat.get("title") or ""
+    for chat_id, name in chats.items():
+        print(chat_id, name)
+    if not chats:
+        print("No messages yet: open your bot in Telegram, press Start, then run this again.")
+    return 0

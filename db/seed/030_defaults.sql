@@ -1,0 +1,35 @@
+-- Owner, origins, departure-time defaults (PLAN.md §6) and default watches (PLAN.md §8).
+INSERT INTO users (id, name, is_owner) VALUES (1, 'Ala', true) ON CONFLICT (id) DO NOTHING;
+SELECT setval('users_id_seq', GREATEST((SELECT max(id) FROM users), 1));
+
+UPDATE airports SET is_origin = true, origin_group = 'core'          WHERE iata IN ('BSL', 'SXB', 'FKB');
+UPDATE airports SET is_origin = true, origin_group = 'only_if_cheap' WHERE iata IN ('STR', 'FRA', 'ZRH');
+UPDATE airports SET name = 'EuroAirport Basel', city = 'Basel' WHERE iata = 'BSL';
+
+INSERT INTO origin_settings (iata, after_work_dep, half_day_dep) VALUES
+    ('BSL', '18:00', '14:00'),
+    ('SXB', '18:00', '14:00'),
+    ('FKB', '18:15', '14:15'),
+    ('STR', '19:30', '15:30'),
+    ('FRA', '19:30', '15:30'),
+    ('ZRH', '19:30', '15:30')
+ON CONFLICT (iata) DO NOTHING;
+
+-- Only inserted on an empty table, so deleting or editing a watch in the UI sticks.
+INSERT INTO watches (owner, name, mode, origins, dests, nights_min, nights_max, max_price_eur, max_price_by_origin, max_stops)
+SELECT 1, 'Tunisia', 'tunisia', '{BSL,SXB,FKB,STR,FRA,ZRH}', '{TUN,NBE,MIR}', 2, 5, 120,
+       '{"STR": 80, "FRA": 80, "ZRH": 80}', 0
+WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'tunisia')
+  AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'default_watches_seeded');
+
+INSERT INTO watches (owner, name, mode, origins, dests, nights_min, nights_max, patterns, max_vacation_days, max_price_eur, max_stops)
+SELECT 1, 'Weekend anywhere', 'explore', '{BSL,SXB,FKB}', NULL, 1, 4,
+       '[{"name": "Fri→Sun", "out_dow": [5], "ret_dow": [7], "depart": "after_work", "enabled": true},
+         {"name": "Thu→Sun", "out_dow": [4], "ret_dow": [7], "depart": "after_work", "enabled": true},
+         {"name": "Fri→Mon", "out_dow": [5], "ret_dow": [1], "depart": "after_work", "enabled": true},
+         {"name": "Fri half day→Sun", "out_dow": [5], "ret_dow": [7], "depart": "half_day", "enabled": false}]',
+       1, 120, 1
+WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'explore')
+  AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'default_watches_seeded');
+
+INSERT INTO app_settings (key, value) VALUES ('default_watches_seeded', 'true') ON CONFLICT (key) DO NOTHING;
