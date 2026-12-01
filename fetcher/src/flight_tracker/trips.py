@@ -4,12 +4,15 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal
+from itertools import pairwise
+from typing import Literal
 
 from .config import AppConfig
-from .geo import block_minutes, estimate_arrival
+from .deals import Deal, Engine, overnight
+from .geo import block_minutes, estimate_arrival, local_to_utc
 from .models import AirportInfo, OriginTimes, Pattern, Watch
 from .vacation import VacationCost, VacationRules, is_working_day, vacation_cost
 
@@ -38,6 +41,8 @@ class Leg:
     stops: int = 0
     source: str = ""
     separate_tickets: bool = False  # one booking, but airlines that do not cooperate (Kiwi)
+    duration_min: int | None = None
+    overnight_layover: bool = False
 
     @property
     def earliest_dep(self) -> time | None:
@@ -96,6 +101,11 @@ class Trip:
     pattern: str
     limit: Decimal  # max price that applies to the airports involved
     warnings: tuple[str, ...] = field(default=())
+    kind: Literal["legs", "bundle", "offer"] = "legs"
+    band: str = ""
+    minutes: int | None = None  # on the way, both directions
+    overnight_layover: bool = False
+    deal: Deal | None = None
 
     @property
     def total(self) -> Decimal:
@@ -105,6 +115,10 @@ class Trip:
     def key(self) -> str:
         """Stable across price changes and across flight details becoming known."""
         return f"{self.out.key}|{self.ret.key}"
+
+    @property
+    def trip_minutes(self) -> int:
+        return self.minutes if self.minutes is not None else 10**6
 
     @property
     def out_date(self) -> date:
@@ -156,6 +170,61 @@ class EngineContext:
             return datetime.combine(leg.dep_date, time(23, 59)) + timedelta(minutes=block_minutes(a, b) + 120)
         return None
 
+    def leg_minutes(self, leg: Leg) -> int | None:
+        if leg.duration_min is not None:
+            return leg.duration_min
+        a, b = self.airports.get(leg.origin), self.airports.get(leg.dest)
+        if not (a and b and leg.dep_time is not None and leg.arr_date and leg.arr_time is not None):
+            return None
+        length = local_to_utc(leg.arr_date, leg.arr_time, b) - local_to_utc(leg.dep_date, leg.dep_time, a)
+        return round(length.total_seconds() / 60) if length > timedelta(0) else None
+
+    def journey_minutes(self, journey: Journey) -> int | None:
+        total = 0
+        for i, leg in enumerate(journey.legs):
+            minutes = self.leg_minutes(leg)
+            if minutes is None:
+                return None
+            total += minutes
+            if i:
+                before = journey.legs[i - 1]
+                if before.arr_date is None or before.arr_time is None or leg.dep_time is None:
+                    return None
+                total += round(
+                    (datetime.combine(leg.dep_date, leg.dep_time) - datetime.combine(before.arr_date, before.arr_time)).total_seconds() / 60
+                )
+        return total
+
+    def waits_overnight(self, journey: Journey) -> bool:
+        if any(leg.overnight_layover for leg in journey.legs):
+            return True
+        return any(
+            before.arr_date is not None and before.arr_time is not None and after.dep_time is not None
+            and overnight(datetime.combine(before.arr_date, before.arr_time), datetime.combine(after.dep_date, after.dep_time))
+            for before, after in pairwise(journey.legs)
+        )  # fmt: skip
+
+    def with_travel(self, trip: Trip) -> Trip:
+        """Adds the time on the way and whether a night is spent waiting."""
+        out, back = self.journey_minutes(trip.out), self.journey_minutes(trip.ret)
+        return replace(
+            trip, minutes=out + back if out is not None and back is not None and trip.kind != "offer" else None,
+            overnight_layover=self.waits_overnight(trip.out) or self.waits_overnight(trip.ret),
+        )  # fmt: skip
+
+    def best_minutes(self, legs: Iterable[Leg], homes: set[str]) -> dict[str, int]:
+        """Shortest known way to each destination and back."""
+        ways: dict[tuple[str, bool], int] = {}
+        for leg in legs:
+            out = leg.origin in homes
+            if not out and leg.dest not in homes:
+                continue
+            minutes = self.leg_minutes(leg)
+            if minutes is not None:
+                key = (leg.dest if out else leg.origin, out)
+                ways[key] = min(minutes, ways.get(key, minutes))
+        return {d: m + ways[d, False] for (d, out), m in ways.items() if out and (d, False) in ways}
+
     def cost(self, out: Journey, ret: Journey) -> VacationCost:
         return vacation_cost(
             out_date=out.first.dep_date,
@@ -179,6 +248,11 @@ def build_trips(watch: Watch, legs: Iterable[Leg], ctx: EngineContext) -> list[T
     """All trips worth keeping for this watch, cheapest first."""
     trips = _tunisia(watch, list(legs), ctx) if watch.mode == "tunisia" else _explore(watch, list(legs), ctx)
     return _prune(watch, trips, ctx)
+
+
+def rate_trips(trips: list[Trip], ctx: EngineContext, engine: Engine) -> list[Trip]:
+    full = [ctx.with_travel(t) for t in trips]
+    return [replace(t, deal=engine.rate(t)) for t in full]
 
 
 def browse_ceiling(watch: Watch, config: AppConfig) -> Decimal:

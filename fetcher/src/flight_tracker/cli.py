@@ -5,15 +5,18 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import statistics
 import sys
 import time
 from collections.abc import Callable
 from datetime import date, datetime
+from itertools import pairwise
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from . import cleanup, db
 from .config import AppConfig, Env
+from .deals import fit_prior
 from .fx import Fx
 from .redact import RedactingFormatter, redact
 from .replay import RecordingTransport, ReplayTransport
@@ -56,6 +59,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--confirm", action="store_true")
     p.add_argument("--keep-days", type=int, default=90)
 
+    sub.add_parser("calibrate", help="fit the distance prior of the deal score to the stored fares and print it")
     sub.add_parser("telegram-test", help="send a test message to TELEGRAM_CHAT_ID")
     sub.add_parser("telegram-chat-id", help="list chat ids that wrote to the bot")
 
@@ -67,7 +71,7 @@ def main(argv: list[str] | None = None) -> int:
         logging.getLogger(noisy).setLevel(logging.WARNING)
     env = Env.load()
     command = {
-        "migrate": _migrate, "run": _run, "recompute": _run, "worker": _worker, "probe": _probe, "cleanup": _cleanup,
+        "migrate": _migrate, "run": _run, "recompute": _run, "worker": _worker, "probe": _probe, "cleanup": _cleanup, "calibrate": _calibrate,
         "telegram-test": _telegram_test, "telegram-chat-id": _telegram_chat_id,
     }[args.command]  # fmt: skip
     try:
@@ -150,6 +154,27 @@ def _probe(args: argparse.Namespace, env: Env) -> int:
     if down:
         print(f"\nNOT WORKING: {', '.join(down)} (see docs/sources.md)")
     return 1 if down else 0
+
+
+def _calibrate(_args: argparse.Namespace, env: Env) -> int:
+    """Prints the fit; nothing is changed. To use it: Settings, "Distance prior"."""
+    with db.connect(env.database_url) as conn:
+        homes = sorted({o for w in db.load_watches(conn) for o in (*w.origins, *w.far_origins)})
+        points = db.calibration_points(conn, homes)
+        current = db.load_config(conn).deal_prior
+    if len(points) < 50:
+        print(f"only {len(points)} data points, too few for a fit")
+        return 1
+    fitted = fit_prior(points, current)
+    for name, prior in (("now", current), ("fit", fitted)):
+        off = statistics.median(abs(p - prior.price(km)) / p for km, p in points)
+        print(f"{name}: {prior.model_dump_json()}  median error {100 * off:.0f} %")
+    print(f"{len(points)} data points")
+    for a, b in pairwise((0, 600, 1000, 1500, 2500, 3500, 4500, 6000, 7500, 9000, 10500, 13000, 20000)):
+        inside = [p for km, p in points if a <= km < b]
+        if inside:
+            print(f"{a:>6}-{b:<6} km  n={len(inside):<5} median {statistics.median(inside):6.0f}  prior {fitted.price((a + b) / 2):6.0f}")
+    return 0
 
 
 def _cleanup(args: argparse.Namespace, env: Env) -> int:

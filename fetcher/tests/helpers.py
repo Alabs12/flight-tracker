@@ -4,7 +4,7 @@ from datetime import date, time
 from decimal import Decimal
 from itertools import count
 
-from flight_tracker.models import Fare, Pattern, Watch
+from flight_tracker.models import DEFAULT_BANDS, Fare, Pattern, Watch
 from flight_tracker.trips import Leg
 
 _ids = count(1)
@@ -26,11 +26,12 @@ def leg(
     stops: int = 0,
     source: str = "ryanair",
     id: int | None = None,
+    **kw,
 ) -> Leg:
     origin, dest = route.split("-")
     return Leg(
         id=id or next(_ids), origin=origin, dest=dest, dep_date=date.fromisoformat(day), price=Decimal(str(price)), dep_time=t(dep),
-        dep_not_before=t(not_before), arr_date=date.fromisoformat(arr_day or day) if arr else None, arr_time=t(arr), stops=stops, source=source,
+        dep_not_before=t(not_before), arr_date=date.fromisoformat(arr_day or day) if arr else None, arr_time=t(arr), stops=stops, source=source, **kw,
     )  # fmt: skip
 
 
@@ -48,7 +49,22 @@ FRI_MON = Pattern(name="Fri→Mon", out_dow=[5], ret_dow=[1])
 
 def tunisia(**kw) -> Watch:
     base = dict(id=1, name="Tunisia", mode="tunisia", origins=["BSL", "SXB", "FKB", "STR"], dests=["TUN", "NBE", "MIR"],
-                nights_min=2, nights_max=5, max_price_eur=120, max_price_by_origin={"STR": 80})  # fmt: skip
+                nights_min=2, nights_max=5, max_price_eur=120, max_price_by_origin={"STR": 80}, alert_below_eur=80)  # fmt: skip
+    return Watch(**{**base, **kw})
+
+
+def world(**kw) -> Watch:
+    base = dict(
+        id=3,
+        name="World",
+        mode="world",
+        origins=["BSL", "SXB", "FKB"],
+        max_price_eur=10000,
+        max_stops=2,
+        nights_min=2,
+        nights_max=14,
+        bands=DEFAULT_BANDS,
+    )
     return Watch(**{**base, **kw})
 
 

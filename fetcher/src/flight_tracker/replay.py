@@ -104,7 +104,7 @@ class ReplayTransport(httpx.BaseTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         pool = self.directory / "kiwi_itineraries.json"
-        if request.url.host == "api.skypicker.com" and pool.is_file():
+        if request.url.host == "api.skypicker.com" and "OneWay" in str(request.url) and pool.is_file():
             self.hits += 1
             return httpx.Response(200, json=answer_kiwi(json.loads(request.read()), json.loads(pool.read_text(encoding="utf-8"))), request=request)
         path = self.directory / f"{request_key(request)}.json"
@@ -129,6 +129,13 @@ class ReplayTransport(httpx.BaseTransport):
         if "farfnd" in url:
             return httpx.Response(200, json={"fares": [], "nextPage": None}, request=request)
         if "umbrella/v2/graphql" in url:
+            if "OnePerCity" in url:
+                return httpx.Response(
+                    200, json={"data": {"returnOnePerCityItineraries": {"__typename": "OnePerCityItineraries", "itineraries": []}}}, request=request
+                )
+            if "SearchReturn" in url:
+                none = {"__typename": "Itineraries", "metadata": {"itinerariesCount": 0, "hasMorePending": False}, "itineraries": []}
+                return httpx.Response(200, json={"data": {"returnItineraries": none}}, request=request)
             empty = {"__typename": "Itineraries", "metadata": {"itinerariesCount": 0, "hasMorePending": False}, "itineraries": []}
             return httpx.Response(200, json={"data": {"onewayItineraries": empty}}, request=request)
         if "json.volotea.com" in url and "schedule/" in url:

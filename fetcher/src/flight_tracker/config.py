@@ -12,6 +12,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from .deals import Penalties, Prior
+
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -101,12 +103,21 @@ class AppConfig(BaseModel):
     hub_horizon_days: int = 120
 
     # --- alerts ---
-    alert_redrop_eur: Decimal = Decimal("5")
-    alert_big_drop_pct: int = 25
-    alert_baseline_min_days: int = 5
-    alert_atl_min_days: int = 7
-    alert_price_factor: float = 1.25  # all_time_low / big_drop only up to factor x max price
-    alert_top_n: int = 10
+    alert_redrop_eur: Decimal = Decimal("10")  # same or similar trip again only when this much cheaper
+    alert_group_eur: Decimal = Decimal("10")  # same destination, overlapping dates, within this: one thing
+    deal_pct: float = 40  # % below "usually"
+    mistake_pct: float = 60
+    deal_min_saving_eur: float = 25  # no message for saving less than this
+    deal_min_score: float = 20  # ... nor when the penalties eat the deal (score in %)
+    deal_prior: Prior = Prior()
+    deal_penalties: Penalties = Penalties()
+    deal_full_fares: int = 15  # stored fares of country + month that replace the prior
+    deal_full_days: int = 7  # or days of history of the exact route
+
+    # --- World ---
+    world_sweeps_per_run: int = 8
+    world_details_per_run: int = 6
+    world_sweep_hours: float = 22
     source_fail_alert_runs: int = 3
 
     # --- misc ---

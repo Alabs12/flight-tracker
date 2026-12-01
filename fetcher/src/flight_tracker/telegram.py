@@ -5,22 +5,27 @@ from __future__ import annotations
 import logging
 import time
 from datetime import date
+from decimal import Decimal
 from html import escape
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 
-from .alerts import Alert
+from .alerts import Pick
 from .models import AirportInfo
 from .trips import Journey
 
 log = logging.getLogger(__name__)
 
-REASON_TEXT = {"under_max": "under your max", "all_time_low": "all-time low", "big_drop": "big drop"}
 AIRLINES = {
     "FR": "Ryanair", "W6": "Wizz Air", "U2": "easyJet", "VY": "Vueling", "V7": "Volotea", "TU": "Tunisair", "BJ": "Nouvelair",
     "EW": "Eurowings", "LH": "Lufthansa", "LX": "SWISS", "AF": "Air France", "KL": "KLM", "IB": "Iberia", "BA": "British Airways",
-    "PC": "Pegasus", "TK": "Turkish", "TO": "Transavia", "AT": "Royal Air Maroc", "A3": "Aegean",
+    "PC": "Pegasus", "TK": "Turkish", "TO": "Transavia", "AT": "Royal Air Maroc", "A3": "Aegean", "DY": "Norwegian", "XC": "Corendon",
+    "EK": "Emirates", "QR": "Qatar Airways", "EY": "Etihad", "TP": "TAP", "SK": "SAS", "AY": "Finnair", "LO": "LOT", "OS": "Austrian",
+    "SV": "Saudia", "MS": "EgyptAir", "ET": "Ethiopian", "UA": "United", "AA": "American", "DL": "Delta", "AC": "Air Canada",
+    "VS": "Virgin Atlantic", "CX": "Cathay Pacific", "SQ": "Singapore Airlines", "TG": "Thai", "CA": "Air China", "MU": "China Eastern",
+    "CZ": "China Southern", "NH": "ANA", "JL": "Japan Airlines", "KE": "Korean Air", "AI": "Air India", "UX": "Air Europa", "GF": "Gulf Air",
 }  # fmt: skip
 
 
@@ -68,74 +73,74 @@ class Telegram:
         return response.json()["result"]
 
 
-def _day(day: date) -> str:
-    return f"{day:%a} {day.day} {day:%b %Y}"
+TITLES = {"tunisia": "Tunisia deal", "mistake": "Possible mistake fare", "world": "World deal", "weekend": "Weekend deal"}
 
 
-def days_label(days: float) -> str:
-    return f"{days:g} vacation day{'' if days == 1 else 's'}" if days != 0.5 else "0.5 vacation day"
+def _day(day: date, year: bool = False) -> str:
+    return f"{day:%a} {day.day} {day:%b}" + (f" {day.year}" if year else "")
 
 
-def _journey(journey: Journey, label: str, fares: dict[int, dict[str, Any]], airports: dict[str, AirportInfo]) -> list[str]:
-    lines = []
-    for i, leg in enumerate(journey.legs):
-        row = fares.get(leg.id, {})
-        carrier = row.get("carrier") or leg.carrier
-        who = AIRLINES.get(carrier, carrier) or "airline on booking page"
-        number = f" {row['flight_no']}" if row.get("flight_no") else ""
-        if leg.dep_time is not None:
-            clock = f"{leg.dep_time:%H:%M}"
-            if leg.arr_time is not None:
-                clock += f"–{'~' if row.get('arr_estimated') else ''}{leg.arr_time:%H:%M}"
-        elif leg.dep_not_before is not None:
-            clock = f"after {leg.dep_not_before:%H:%M}"
-        else:
-            clock = "time on booking page"
-        via = f" via {', '.join(row['via'])}" if row.get("via") else ""
-        a, b = airports.get(leg.origin), airports.get(leg.dest)
-        names = f" ({escape(a.city)} → {escape(b.city)})" if a and b and i == 0 else ""
-        lines.append(f"{label if i == 0 else '   then'} <b>{leg.origin} → {leg.dest}</b>{names}{via}")
-        lines.append(
-            f"     {_day(leg.dep_date)}, {clock} · {escape(who)}{escape(number)} · €{leg.price:.0f} · {escape(row.get('bag_label') or 'check bag rules')}"
-        )
-    return lines
+def _plural(n: float, word: str) -> str:
+    return f"{n:g} {word}{'' if n <= 1 and n != 0 else 's'}"
 
 
-def format_alert(alert: Alert, fares: dict[int, dict[str, Any]], airports: dict[str, AirportInfo]) -> str:
-    trip = alert.trip
-    reasons = ", ".join(REASON_TEXT[r] for r in alert.reasons)
-    city = airports[trip.out.dest].city if trip.out.dest in airports else trip.out.dest
-    head = f"✈️ <b>€{trip.total:.0f}</b> {escape(city)} · {trip.nights} night{'' if trip.nights == 1 else 's'}"
-    cost = days_label(trip.vacation.days) + (" (at most)" if trip.vacation.estimated else "")
-    lines = [head, f"{escape(alert.watch.name)}: {reasons}", ""]
-    lines += _journey(trip.out, "🛫", fares, airports)
-    lines += _journey(trip.ret, "🛬", fares, airports)
-    lines += ["", f"🏖 {cost}" + (f" · {escape(trip.pattern)}" if trip.pattern else "")]
-    extras = [f"max €{trip.limit:.0f}"]
-    if alert.previous_low is not None and "all_time_low" in alert.reasons:
-        extras.append(f"previous low €{alert.previous_low:.0f}")
-    if alert.baseline is not None and "big_drop" in alert.reasons:
-        extras.append(f"30-day median €{alert.baseline:.0f}")
-    lines.append("💶 " + " · ".join(extras))
-    if trip.out.origin != trip.ret.dest:
-        lines.append(f"↪️ You return to <b>{trip.ret.dest}</b>, not {trip.out.origin}")
-    if trip.out.dest != trip.ret.origin:
-        lines.append(f"↪️ You fly back from <b>{trip.ret.origin}</b>, not {trip.out.dest}")
-    lines += [f"⚠️ {escape(w)}" for w in trip.warnings]
-    return "\n".join(lines)
+def _money(value: Decimal | float) -> str:
+    return f"{value:,.0f}".replace(",", ".") + " €"
 
 
-def alert_buttons(alert: Alert, fares: dict[int, dict[str, Any]], web_url: str) -> list[tuple[str, str]]:
-    out = []
-    for journey, word in ((alert.trip.out, "Book out"), (alert.trip.ret, "Book back")):
-        for leg in journey.legs:
-            url = fares.get(leg.id, {}).get("booking_url") or ""
-            out.append((f"{word}: {leg.origin} → {leg.dest} €{leg.price:.0f}", url))
+def usually(value: Decimal) -> str:
+    """Rounded: it is an estimate."""
+    step = 5 if value < 300 else 10
+    return _money(round(float(value) / step) * step)
+
+
+def _stops(journey: Journey) -> str:
+    n = journey.stops
+    return "direct" if n == 0 else f"{n} stop{'' if n == 1 else 's'}"
+
+
+def _link(pick: Pick, fares: dict[int, dict[str, Any]], web_url: str) -> str:
+    """One link: the booking page when one page books everything, else the trip in the app, else the outbound booking."""
+    urls = [fares.get(leg.id, {}).get("booking_url") or "" for leg in (*pick.trip.out.legs, *pick.trip.ret.legs)]
+    if urls[0] and len(set(urls)) == 1:
+        return urls[0]
     if web_url:
-        out.append(("Open app", f"{web_url}/{alert.watch.mode}"))
-    return out
+        return f"{web_url}/trip?{urlencode({'watch': pick.watch.id, 'key': pick.trip.key})}"
+    return next((u for u in urls if u), "")
 
 
-def format_summary(rest: list[Alert]) -> str:
-    totals = [a.trip.total for a in rest]
-    return f"➕ <b>{len(rest)} more deals</b> between €{min(totals):.0f} and €{max(totals):.0f}. Open the app to see them all."
+def format_pick(pick: Pick, fares: dict[int, dict[str, Any]], airports: dict[str, AirportInfo], web_url: str) -> str:
+    trip = pick.trip
+    place = airports.get(trip.out.dest)
+    where = f"{place.city}, {place.country}" if place else trip.out.dest
+    carriers = list(dict.fromkeys((fares.get(x.id, {}).get("carrier") or x.carrier) for x in (*trip.out.legs, *trip.ret.legs)))
+    airlines = " + ".join(AIRLINES.get(c, c) for c in carriers if c) or "airline on the booking page"
+    out_stops, back_stops = _stops(trip.out), _stops(trip.ret)
+    stops = out_stops if out_stops == back_stops else f"{out_stops} out, {back_stops} back"
+    days = _plural(trip.vacation.days, "vacation day") + (" at most" if trip.vacation.estimated else "")
+
+    price = f"<b>{_money(trip.total)}</b>"
+    if trip.deal is not None and trip.deal.pct > 0:
+        price += f", usually ~{usually(trip.deal.expected)} (−{round(100 * trip.deal.pct)} %)"
+    if pick.effective is not None and pick.effective != trip.total:
+        price += f", counts as {_money(pick.effective)} with the vacation days"
+    route = f"{trip.out.origin} → {trip.out.dest}"
+    if trip.ret.origin != trip.out.dest or trip.ret.dest != trip.out.origin:
+        route += f", back {trip.ret.origin} → {trip.ret.dest}"
+    lines = [
+        f"<b>{TITLES[pick.kind]}: {escape(where)}</b>",
+        escape(route),
+        f"{_day(trip.out_date)} – {_day(trip.ret_date, year=True)}, {_plural(trip.nights, 'night')}, {days}",
+        f"{escape(airlines)}, {stops}",
+        price,
+    ]
+    if trip.self_transfer or trip.separate_tickets:
+        lines.append("Separate tickets: no protection by the airlines if a flight is late.")
+    if pick.similar:
+        others = [f"{_day(t.out_date)} – {_day(t.ret_date)} {_money(t.total)}" for t in pick.similar[:3]]
+        more = len(pick.similar) - len(others)
+        lines.append("Also " + ", ".join(others) + (f" and {more} more" if more else ""))
+    link = _link(pick, fares, web_url)
+    if link.startswith("http"):
+        lines.append(f'<a href="{escape(link, quote=True)}">Open</a>')
+    return "\n".join(lines)

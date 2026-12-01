@@ -3,7 +3,7 @@ from decimal import Decimal
 from itertools import pairwise
 
 from conftest import NOW, ORIGIN_TIMES
-from helpers import explore, tunisia
+from helpers import explore, tunisia, world
 
 from flight_tracker.config import AppConfig
 from flight_tracker.models import Pattern, Route
@@ -231,7 +231,9 @@ def test_kiwi_volume_stays_polite():
     cheap = {(o, f"X{i:02d}"): Decimal(30) for o in ("BSL", "SXB", "FKB") for i in range(40)}
     tasks = [t for t in build_tasks(plan([tunisia(), explore(max_stops=1)], cheapest=cheap, connecting=cheap)) if t.source == "kiwi"]
     assert sum(24 / t.interval_h for t in tasks) < 600
-    assert CFG.max_requests["kiwi"] * 24 >= 600
+    everything = build_tasks(plan([tunisia(), explore(max_stops=1), world()], cheapest=cheap, connecting=cheap, world_dests=DESTS))
+    daily = sum(24 / t.interval_h for t in everything if t.source == "kiwi") + 24 * CFG.world_details_per_run
+    assert daily < CFG.max_requests["kiwi"] * 24  # the cap leaves room for all of it
 
 
 def test_tunisair_candidates_are_probed_slowly_then_followed():
@@ -257,3 +259,64 @@ def test_fewer_sources_share_the_whole_time():
 
     assert set(CFG.source_shares) == set(CFG.max_requests) == set(CFG.pacing_seconds) == set(FETCH_ORDER)
     assert abs(sum(CFG.source_shares.values()) - 1) < 1e-9
+
+
+# --- World -------------------------------------------------------------------------------------------
+
+DESTS = {"mid": [f"M{i:02d}" for i in range(50)], "far": [f"F{i:02d}" for i in range(75)]}
+
+
+def world_tasks(**kw):
+    return [t for t in build_tasks(plan([world(**kw.pop("watch", {}))], world_dests=DESTS, **kw)) if t.kind == "kiwi_sweep"]
+
+
+def test_every_band_is_swept_for_every_week_of_the_next_twelve_months():
+    tasks = world_tasks()
+    for band, nights, stops in (("near", (2, 4), 1), ("mid", (4, 9), 1), ("far", (7, 9), 2)):
+        mine = sorted((t for t in tasks if f":{band}:" in t.key), key=lambda t: t.args["date_from"])
+        assert 52 <= len(mine) <= 53
+        assert {(t.args["nights"], t.args["max_stops"], tuple(t.args["origins"])) for t in mine} == {(nights, stops, ("BSL", "FKB", "SXB"))}
+        assert mine[0].args["date_from"] <= TODAY + timedelta(days=7) and mine[-1].args["date_to"] >= TODAY + timedelta(days=358)
+        assert all(t.interval_h <= 24 for t in mine)
+    assert len({t.key for t in tasks}) == len(tasks)
+
+
+def test_near_asks_for_anywhere_the_others_by_name():
+    tasks = world_tasks()
+    assert all(t.args["dests"] is None for t in tasks if ":near:" in t.key)
+    assert all(t.args["dests"] == DESTS["far"] for t in tasks if ":far:" in t.key)
+    weekend = next(t for t in tasks if ":near:" in t.key and t.args["date_from"] > TODAY + timedelta(days=10)).args
+    assert (weekend["date_from"].isoweekday(), weekend["date_to"].isoweekday()) == (4, 6)
+    assert {d for t in world_tasks(watch={"dests": ["BKK"]}) for d in t.args["dests"]} == {"BKK"}
+
+
+def test_sweeps_are_rationed_per_run_and_come_after_tunisia():
+    due = due_tasks(plan([tunisia(), world()], world_dests=DESTS))
+    sweeps = [i for i, t in enumerate(due) if t.kind == "kiwi_sweep"]
+    assert len(sweeps) == CFG.world_sweeps_per_run
+    assert CFG.world_sweeps_per_run * 24 >= len(world_tasks())  # enough for a daily refresh
+    core = [i for i, t in enumerate(due) if t.kind in ("kiwi_tunisia",)]
+    assert max(core) < min(sweeps)
+
+
+def test_leads_become_detail_searches():
+    lead = {
+        "watch_id": 3,
+        "band": "far",
+        "dest": "BKK",
+        "out_date": TODAY + timedelta(days=60),
+        "ret_date": TODAY + timedelta(days=68),
+        "total_eur": Decimal("612.40"),
+    }
+    inp = plan([world(far_origins=["ZRH"])], leads=[lead, {**lead, "dest": "JFK"}, {**lead, "watch_id": 99}], world_dests=DESTS)
+    tasks = [t for t in build_tasks(inp) if t.kind == "kiwi_detail"]
+    assert [t.args["dest"] for t in tasks] == ["BKK", "JFK"]
+    a = tasks[0].args
+    assert a["nights"] == (6, 8) and a["max_stops"] == 2 and "ZRH" in a["origins"] and tasks[0].key.endswith(":8:612")
+    cheaper = build_tasks(plan([world()], leads=[{**lead, "total_eur": Decimal(590)}], world_dests=DESTS))
+    assert next(t for t in cheaper if t.kind == "kiwi_detail").key != tasks[0].key  # a new price is looked up at once
+
+
+def test_world_watches_do_not_change_the_other_plans():
+    key = lambda ws: {t.key for t in build_tasks(plan(ws)) if t.kind not in ("kiwi_sweep", "kiwi_detail")}  # noqa: E731
+    assert key([tunisia(), explore(), world()]) == key([tunisia(), explore()])

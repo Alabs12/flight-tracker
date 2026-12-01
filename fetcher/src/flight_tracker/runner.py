@@ -9,16 +9,17 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 import httpx
 import psycopg
 
 from . import db
-from .alerts import Alert, dedupe, evaluate, split_top
+from .alerts import Pick, choose
 from .config import AppConfig, Env
+from .deals import Engine
 from .fx import Fx, fetch_ecb
+from .geo import distance_km
 from .http import BudgetExceeded, NotServed, SourceError
 from .models import AirportInfo, Watch
 from .planner import Needs as PlanNeeds
@@ -31,14 +32,17 @@ from .sources.ryanair import RyanairSource
 from .sources.tunisair import TunisairSource
 from .sources.volotea import VoloteaSource
 from .sources.wizz import WizzSource
-from .telegram import Telegram, TelegramError, alert_buttons, format_alert, format_summary
-from .trips import EngineContext, Trip, build_trips
+from .telegram import Telegram, TelegramError, format_pick
+from .trips import EngineContext, Trip, build_trips, rate_trips
+from .world import BUNDLE_SLACK, build_world
 
 log = logging.getLogger(__name__)
 BERLIN = ZoneInfo("Europe/Berlin")
 DETAIL_RESERVE_S = 60  # kept free inside the budget for Google detail pages
 LEASE_BATCH = 5
 RESULTS_LOCK_S = 180
+LEADS = 40
+TICKETS_PER_LEAD = 3
 
 
 @dataclass
@@ -165,6 +169,8 @@ class Runner:
                         source.close()
                 db.refresh_routes_from_fares(self.conn, self.now)
                 db.snapshot_medians(self.conn, self.now)
+                db.drop_past_offers(self.conn, self.now)
+                db.snapshot_offers(self.conn, self.now)
                 self._health()
             # Two runs may end together: the second waits, then sees the alerts of the first as sent.
             if db.wait_lock(self.conn, "results", RESULTS_LOCK_S):
@@ -240,7 +246,7 @@ class Runner:
             self._plan = PlanInput(
                 today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
                 origin_times=db.load_origin_times(self.conn), core_origins=core, cheapest=direct, connecting=connecting,
-                state=db.load_fetch_state(self.conn),
+                state=db.load_fetch_state(self.conn), leads=db.load_leads(self.conn, self.now, LEADS), world_dests=db.load_world_dests(self.conn),
             )  # fmt: skip
         return self._plan
 
@@ -382,6 +388,26 @@ class Runner:
             db.save_discovery(self.conn, source.name, a["origin"], found.routes, found.stations, self.now)
             return 0, 0
 
+        if task.kind == "kiwi_sweep":
+            assert isinstance(source, KiwiSource)
+            sweep = source.sweep(task.key, a["origins"], a["dests"], a["date_from"], a["date_to"], a["nights"], a["max_stops"])
+            for code in db.add_stations(self.conn, sweep.stations):
+                log.info("new airport %s", code)
+            offers = [o for o in sweep.offers if o.origin in a["origins"] and o.ret_date > o.dep_date]
+            return db.save_offers(self.conn, task.key, offers, self.now)
+
+        if task.kind == "kiwi_detail":
+            assert isinstance(source, KiwiSource)
+            answers = source.returns(a["origins"], a["dest"], a["day"], a["day"], a["nights"], a["max_stops"])
+            tickets = [p for p in answers if p[0].origin in a["origins"] and p[0].dest == a["dest"] and p[1].dest == p[0].origin]
+            tickets.sort(key=lambda p: (p[1].dep_date != a["back"], p[0].price_eur + p[1].price_eur))
+            tickets = tickets[:TICKETS_PER_LEAD]
+            same = [p[0].price_eur + p[1].price_eur for p in tickets if p[1].dep_date == a["back"]]
+            if not same or min(same) > a["price"] * BUNDLE_SLACK:
+                db.drop_offer(self.conn, a["dest"], a["day"], a["back"])  # the sweep price does not exist (any more)
+            db.retire_bundles(self.conn, a["dest"], a["origins"], a["day"], a["back"], [p[0].bundle for p in tickets if p[0].bundle])
+            return db.upsert_fares(self.conn, [f for p in tickets for f in p], self.now)
+
         if task.kind in ("kiwi_tunisia", "kiwi_out", "kiwi_back"):
             assert isinstance(source, KiwiSource)
             return self._execute_kiwi(source, task)
@@ -514,7 +540,7 @@ class Runner:
     def _detail_targets(self) -> list[tuple[str, str, date]]:
         """Google legs without details, in order of the cheapest affordable trip using them."""
         targets: dict[tuple[str, str, date], None] = {}
-        for trip in sorted((t for _, ts in self._engine() for t in ts if t.total <= t.limit), key=lambda t: t.total):
+        for trip in sorted((t for _, ts in self._engine(("tunisia", "explore")) for t in ts if t.total <= t.limit), key=lambda t: t.total):
             for leg in (*trip.out.legs, *trip.ret.legs):
                 if leg.source == "google" and leg.dep_time is None:
                     targets.setdefault((leg.origin, leg.dest, leg.dep_date))
@@ -553,72 +579,87 @@ class Runner:
 
     # --- trips -----------------------------------------------------------------------------------
 
-    def _engine(self) -> list[tuple[Watch, list[Trip]]]:
+    def _context(self) -> EngineContext:
+        self.airports = db.load_airports(self.conn)  # sweeps may have added some
+        return EngineContext(self.config, db.load_origin_times(self.conn), self.airports, self.today)
+
+    def _engine(self, modes: Sequence[str] = ("tunisia", "explore", "world")) -> list[tuple[Watch, list[Trip]]]:
         db.merge_fares(self.conn, self.now)
-        ctx = EngineContext(self.config, db.load_origin_times(self.conn), self.airports, self.today)
+        ctx = self._context()
         legs = db.load_legs(self.conn, self.config, self.now)
-        return [(w, build_trips(w, legs, ctx)) for w in db.load_watches(self.conn)]
+        watches = [w for w in db.load_watches(self.conn) if w.mode in modes]
+        world = any(w.mode == "world" for w in watches)
+        bundles = db.load_bundles(self.conn, self.config, self.now) if world else []
+        offers = db.load_offers(self.conn, self.now) if world else []
+        homes = sorted({o for w in watches for o in (*w.origins, *w.far_origins)})
+        all_legs = [*legs, *(x for pair in bundles for x in pair)]
+        pairs = {(x.origin, x.dest) for x in all_legs} | {(o.origin, o.dest) for o in offers}
+        distances = {}
+        for a, b in pairs:
+            if a in self.airports and b in self.airports:
+                distances[a, b] = distances[b, a] = distance_km(self.airports[a], self.airports[b])
+        engine = Engine(
+            prior=self.config.deal_prior, penalties=self.config.deal_penalties, stats=db.deal_stats(self.conn, homes, self.now),
+            countries={i: a.country_code for i, a in self.airports.items()}, distances=distances, best_minutes=ctx.best_minutes(all_legs, set(homes)),
+            full_fares=self.config.deal_full_fares, full_days=self.config.deal_full_days,
+            deal_pct=self.config.deal_pct, mistake_pct=self.config.mistake_pct,
+        )  # fmt: skip
+        return [
+            (w, build_world(w, legs, bundles, offers, ctx, engine) if w.mode == "world" else rate_trips(build_trips(w, legs, ctx), ctx, engine))
+            for w in watches
+        ]
 
     def _compute_trips(self) -> list[tuple[Watch, list[Trip]]]:
         out = self._engine()
         for watch, trips in out:
             db.save_trips(self.conn, watch.id, trips, self.now)
             self.result.trips[watch.id] = len(trips)
-            log.info("watch %s: %d trips, cheapest %s", watch.id, len(trips), trips[0].total if trips else "-")
+            log.info("watch %s: %d trips, cheapest %s", watch.id, len(trips), min((t.total for t in trips), default="-"))
         self.conn.execute("DELETE FROM trip_cache WHERE watch_id NOT IN (SELECT id FROM watches WHERE active)")
         return out
 
-    # --- alerts ----------------------------------------------------------------------------------
+    # --- alerts: exactly one message per person and run ------------------------------------------------
 
     def _alert(self, computed: list[tuple[Watch, list[Trip]]]) -> None:
-        baselines = db.load_baselines(self.conn, self.now)
-        per_owner: dict[int, list[Alert]] = {}
+        per_owner: dict[int, list[tuple[Watch, list[Trip]]]] = {}
         for watch, trips in computed:
-            if not watch.alerts_enabled:
-                continue
-            ceiling = watch.max_price_eur * Decimal(str(self.config.alert_price_factor))
-            near = [t for t in trips if t.total <= ceiling]
-            hist = db.histories(self.conn, (x.id for t in near for x in (*t.out.legs, *t.ret.legs)))
-            found = evaluate(watch, near, hist, baselines, self.config, self.now)
-            fresh = dedupe(found, db.lowest_alerted(self.conn, watch.id), self.config.alert_redrop_eur)
-            per_owner.setdefault(watch.owner, []).extend(fresh)
-        self.result.alerts_new = sum(len(a) for a in per_owner.values())
-        if not self.result.alerts_new:
+            if watch.alerts_enabled:
+                per_owner.setdefault(watch.owner, []).append((watch, trips))
+        picks = {owner: choose(watches, db.alerts_of(self.conn, owner), self.config) for owner, watches in per_owner.items()}
+        found = {owner: pick for owner, pick in picks.items() if pick is not None}
+        self.result.alerts_new = len(found)
+        if not found:
             return
         if self.telegram is None:
-            self.result.notes.append(f"{self.result.alerts_new} alerts not sent: TELEGRAM_BOT_TOKEN missing")
+            self.result.notes.append("alert not sent: TELEGRAM_BOT_TOKEN missing")
             log.warning(self.result.notes[-1])
             return
         users = db.load_users(self.conn)
-        for owner, alerts in per_owner.items():
+        for owner, pick in found.items():
             chat = self._chat_id(users.get(owner))
             if not chat:
                 self.result.notes.append(f"user {owner} has no Telegram chat id")
                 continue
-            self._send_alerts(chat, alerts)
+            self._send(chat, pick)
+
+    def _send(self, chat: str, pick: Pick) -> None:
+        """Only a delivered message is remembered, with every similar trip it stands for."""
+        assert self.telegram is not None
+        fares = db.fares_by_id(self.conn, (x.id for x in (*pick.trip.out.legs, *pick.trip.ret.legs)))
+        try:
+            self.telegram.send(chat, format_pick(pick, fares, self.airports, self.env.web_url))
+        except TelegramError as exc:
+            self.result.notes.append(f"telegram: {exc}")
+            log.error("telegram failed: %s", exc)
+            return
+        rows = [(pick.watch.id, pick.trip, pick.kind, "message"), *((pick.watch.id, t, pick.kind, "summary") for t in pick.similar)]
+        db.record_alerts(self.conn, rows, self.now)
+        self.result.alerts_sent += 1
 
     def _chat_id(self, user: dict | None) -> str:
         if not user:
             return ""
         return (user["telegram_chat_id"] or "") or (self.env.telegram_chat_id if user["is_owner"] else "")
-
-    def _send_alerts(self, chat: str, alerts: list[Alert]) -> None:
-        """Top N as single messages, the rest as one summary. Only delivered alerts are remembered."""
-        assert self.telegram is not None
-        top, rest = split_top(alerts, self.config.alert_top_n)
-        fares = db.fares_by_id(self.conn, (x.id for a in top for x in (*a.trip.out.legs, *a.trip.ret.legs)))
-        try:
-            for a in top:
-                self.telegram.send(chat, format_alert(a, fares, self.airports), alert_buttons(a, fares, self.env.web_url))
-                db.record_alerts(self.conn, [(a.watch.id, a.trip.key, "+".join(a.reasons), a.trip.total, "message")], self.now)
-                self.result.alerts_sent += 1
-            if rest:
-                self.telegram.send(chat, format_summary(rest), [("Open app", self.env.web_url)] if self.env.web_url else None)
-                db.record_alerts(self.conn, [(a.watch.id, a.trip.key, "+".join(a.reasons), a.trip.total, "summary") for a in rest], self.now)
-                self.result.alerts_sent += 1
-        except TelegramError as exc:
-            self.result.notes.append(f"telegram: {exc}")
-            log.error("telegram failed: %s", exc)
 
     # --- health ----------------------------------------------------------------------------------
 

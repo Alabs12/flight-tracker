@@ -16,7 +16,7 @@ from test_pipeline import ENV, FakeTelegram, one, runner
 
 from flight_tracker import db
 from flight_tracker.config import Env
-from flight_tracker.db import Series, direct_url, merge_series
+from flight_tracker.db import direct_url
 from flight_tracker.replay import ReplayTransport, answer_kiwi
 from flight_tracker.runner import Runner, time_slots
 from flight_tracker.sources.kiwi import KiwiSource
@@ -134,7 +134,7 @@ def test_results_lock_waits_then_gives_up(conn):
 
 
 def test_two_runs_ending_together_alert_once(conn):
-    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-13", 32, "day", "google"), fare("NBE-BSL", "2027-01-17", 43, "day", "google")], NOW)
+    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-13", 20, "day", "google"), fare("NBE-BSL", "2027-01-17", 20, "day", "google")], NOW)
     sent: list[FakeTelegram] = [FakeTelegram(), FakeTelegram()]
     start = threading.Barrier(2)
 
@@ -237,25 +237,6 @@ def test_retired_source_no_longer_sets_the_price(conn):
     assert (leg.price, leg.source) == (47, "kiwi")
 
 
-def test_history_is_the_cheapest_source_at_every_moment(conn):
-    t = lambda h: NOW + timedelta(hours=h)  # noqa: E731
-    db.upsert_fares(conn, [offer("kiwi", 47)], t(0))
-    db.upsert_fares(conn, [offer("google", 32)], t(1))
-    db.upsert_fares(conn, [offer("kiwi", 30)], t(2))
-    db.upsert_fares(conn, [offer("google", 28)], t(3))
-    db.merge_fares(conn, t(3))
-    ids = [r["id"] for r in conn.execute("SELECT id FROM fares ORDER BY id")]
-    hist = db.histories(conn, ids)
-    assert [p for _, p in hist[ids[0]]] == [p for _, p in hist[ids[1]]] == [47, 32, 30, 28]
-
-
-def test_merge_series_ignores_a_source_after_it_dropped_out():
-    t = lambda h: datetime(2026, 11, 1, h, tzinfo=UTC)  # noqa: E731
-    gone = Series([(t(1), Decimal(20))], t(3))
-    still = Series([(t(2), Decimal(50))], None)
-    assert merge_series([gone, still]) == [(t(1), 20), (t(3), 50)]
-
-
 def test_medians_count_a_flight_once(conn):
     db.upsert_fares(conn, [offer("google", 30), offer("kiwi", 90)], NOW)
     db.merge_fares(conn, NOW)
@@ -270,7 +251,7 @@ def test_merged_flight_gives_one_trip_with_all_sources_behind_it(conn):
         NOW,
     )  # fmt: skip
     runner(conn).run("recompute")
-    row = conn.execute("SELECT total_eur, out_fare_ids FROM trip_cache").fetchall()
+    row = conn.execute("SELECT total_eur, out_fare_ids FROM trip_cache WHERE watch_id = 1").fetchall()
     assert len(row) == 1 and row[0]["total_eur"] == 77
     sources = one(
         conn, "SELECT array_agg(DISTINCT s.source) FROM fares f JOIN fares s ON s.group_id = f.group_id WHERE f.id = %s", row[0]["out_fare_ids"][0]

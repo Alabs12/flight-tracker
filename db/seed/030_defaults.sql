@@ -33,3 +33,16 @@ WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'explore')
   AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'default_watches_seeded');
 
 INSERT INTO app_settings (key, value) VALUES ('default_watches_seeded', 'true') ON CONFLICT (key) DO NOTHING;
+
+UPDATE watches SET alert_below_eur = 80 WHERE mode = 'tunisia' AND alert_below_eur IS NULL
+  AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'world_watch_seeded');
+
+INSERT INTO watches (owner, name, mode, origins, dests, nights_min, nights_max, max_price_eur, max_stops, bands)
+SELECT 1, 'World', 'world', '{BSL,SXB,FKB}', NULL, 2, 14, 10000, 2,
+       '[{"name": "near", "to_km": 2500, "nights_min": 2, "nights_max": 4, "vac_min": null, "vac_max": null, "penalise": true, "max_stops": 1, "weekend": true},
+         {"name": "mid", "to_km": 6000, "nights_min": 4, "nights_max": 9, "vac_min": null, "vac_max": null, "penalise": true, "max_stops": 1, "weekend": false},
+         {"name": "far", "to_km": null, "nights_min": null, "nights_max": null, "vac_min": 5, "vac_max": 8, "penalise": false, "max_stops": 2, "weekend": false}]'
+WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'world')
+  AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'world_watch_seeded');
+
+INSERT INTO app_settings (key, value) VALUES ('world_watch_seeded', 'true') ON CONFLICT (key) DO NOTHING;

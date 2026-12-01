@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -15,8 +16,10 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .config import REPO_ROOT, AppConfig
-from .models import AirportInfo, Fare, OriginTimes, Route, Station, Watch
+from .deals import Sample, Stats
+from .models import AirportInfo, Fare, Offer, OriginTimes, Route, Station, Watch
 from .redact import redact
+from .sources.kiwi import booking_url
 from .trips import Leg, Trip
 
 Conn = psycopg.Connection[dict[str, Any]]
@@ -49,29 +52,6 @@ def connect(url: str) -> Conn:
     except psycopg.OperationalError as exc:
         raise DatabaseUnavailable(f"no database connection: {redact(str(exc))[:200]}") from None
     return conn
-
-
-@dataclass
-class Series:
-    points: list[tuple[datetime, Decimal]]
-    end: datetime | None  # when a source no longer offers the flight, its price stops counting
-
-
-def merge_series(parts: list[Series]) -> list[tuple[datetime, Decimal]]:
-    if len(parts) == 1:
-        return parts[0].points
-    moments = sorted({t for p in parts for t, _ in p.points} | {p.end for p in parts if p.end})
-    out: list[tuple[datetime, Decimal]] = []
-    for moment in moments:
-        prices = []
-        for p in parts:
-            current = next((price for t, price in reversed(p.points) if t <= moment), None)
-            if current is not None and (p.end is None or moment < p.end):
-                prices.append(current)
-        if prices and (not out or out[-1][1] != min(prices)):
-            out.append((moment, min(prices)))
-    # every source gone (or one only seen once): fall back to the plain points
-    return out or sorted(t for p in parts for t in p.points)
 
 
 # --- migrations --------------------------------------------------------------------------------------
@@ -192,7 +172,7 @@ def refresh_routes_from_fares(conn: Conn, now: datetime) -> None:
                   status = CASE WHEN r.status = 'candidate' THEN 'active' ELSE r.status END
            FROM (SELECT origin, dest, source, array_agg(DISTINCT extract(isodow FROM dep_date)::int) AS days,
                         max(last_seen) AS seen
-                 FROM fares WHERE active AND stops = 0 AND dep_date >= %s::date GROUP BY 1, 2, 3) f
+                 FROM fares WHERE active AND bundle IS NULL AND stops = 0 AND dep_date >= %s::date GROUP BY 1, 2, 3) f
            WHERE (r.origin, r.dest, r.source) = (f.origin, f.dest, f.source)
              AND (r.weekdays IS DISTINCT FROM f.days OR r.last_seen IS DISTINCT FROM f.seen OR r.status = 'candidate')""",
         (now,),
@@ -289,7 +269,7 @@ def neon_estimate(conn: Conn, config: AppConfig, now: datetime) -> tuple[float, 
 _FARE_COLUMNS = (
     "origin", "dest", "dep_date", "dep_time", "dep_not_before", "arr_date", "arr_time", "arr_estimated", "carrier",
     "flight_no", "stops", "via", "separate_tickets", "price_eur", "price_orig", "currency_orig", "bag_label", "source", "slot",
-    "booking_url", "only_flight",
+    "booking_url", "only_flight", "bundle", "duration_min", "overnight_layover",
 )  # fmt: skip
 
 # Flight details learned from a result page survive a later calendar refresh only while they are
@@ -300,10 +280,10 @@ WITH old AS (
 ), up AS (
     INSERT INTO fares AS f (origin, dest, dep_date, dep_time, dep_not_before, arr_date, arr_time, arr_estimated,
         carrier, flight_no, stops, via, separate_tickets, price_eur, price_orig, currency_orig, bag_label, source, slot,
-        booking_url, only_flight, details_price, first_seen, last_seen)
+        booking_url, only_flight, bundle, duration_min, overnight_layover, details_price, first_seen, last_seen)
     SELECT origin, dest, dep_date, dep_time, dep_not_before, arr_date, arr_time, arr_estimated,
         carrier, flight_no, stops, via, separate_tickets, price_eur, price_orig, currency_orig, bag_label, source, slot,
-        booking_url, only_flight, CASE WHEN dep_time IS NOT NULL THEN price_eur END, %(now)s, %(now)s
+        booking_url, only_flight, bundle, duration_min, overnight_layover, CASE WHEN dep_time IS NOT NULL THEN price_eur END, %(now)s, %(now)s
     FROM fare_staging
     ON CONFLICT (source, origin, dest, dep_date, slot) DO UPDATE SET
         (dep_time, arr_date, arr_time, arr_estimated, carrier, flight_no, bag_label, only_flight, details_price) = (
@@ -322,6 +302,7 @@ WITH old AS (
         stops = EXCLUDED.stops, via = EXCLUDED.via, separate_tickets = EXCLUDED.separate_tickets,
         price_eur = EXCLUDED.price_eur, price_orig = EXCLUDED.price_orig, currency_orig = EXCLUDED.currency_orig,
         dep_not_before = EXCLUDED.dep_not_before, booking_url = EXCLUDED.booking_url,
+        duration_min = COALESCE(EXCLUDED.duration_min, f.duration_min), overnight_layover = EXCLUDED.overnight_layover,
         last_seen = EXCLUDED.last_seen, active = true
     RETURNING f.id, f.price_eur
 ), hist AS (
@@ -427,7 +408,7 @@ def retire_search(
     o, d, day = ([k[i] for k in cheapest] for i in range(3))
     cur = conn.execute(
         """UPDATE fares f SET active = false
-           WHERE source = %(src)s AND active AND origin = ANY(%(o)s) AND (%(d)s::text[] IS NULL OR dest = ANY(%(d)s))
+           WHERE source = %(src)s AND active AND bundle IS NULL AND origin = ANY(%(o)s) AND (%(d)s::text[] IS NULL OR dest = ANY(%(d)s))
              AND dep_date BETWEEN %(a)s AND %(b)s AND stops <= %(stops)s
              AND (%(nb)s::time IS NULL OR dep_time >= %(nb)s::time) AND (%(max)s::numeric IS NULL OR price_eur <= %(max)s)
              AND NOT EXISTS (SELECT 1 FROM unnest(%(ko)s::text[], %(kd)s::text[], %(kt)s::date[], %(kp)s::numeric[]) AS t(o, d, day, p)
@@ -454,34 +435,210 @@ def load_legs(conn: Conn, config: AppConfig, now: datetime) -> list[Leg]:
     rows = conn.execute(
         """WITH fresh AS (
                SELECT id, COALESCE(group_id, id) AS g, origin, dest, dep_date, price_eur, dep_time, dep_not_before, arr_date, arr_time,
-                      arr_estimated, carrier, stops, source, separate_tickets
+                      arr_estimated, carrier, stops, source, separate_tickets, duration_min, overnight_layover
                FROM fares
-               WHERE active AND dep_date >= %(now)s::date
+               WHERE active AND bundle IS NULL AND dep_date >= %(now)s::date
                  AND last_seen > %(now)s::timestamptz - make_interval(days => CASE
                        WHEN dep_date <= %(now)s::date + %(t1)s THEN %(s1)s
                        WHEN dep_date <= %(now)s::date + %(t2)s THEN %(s2)s ELSE %(s3)s END)
            )
-           SELECT DISTINCT ON (g) id, origin, dest, dep_date, price_eur, dep_time, dep_not_before, carrier, stops, source, separate_tickets,
+           SELECT DISTINCT ON (g) id, origin, dest, dep_date, price_eur, dep_time, dep_not_before, carrier, stops, source, separate_tickets, duration_min, overnight_layover,
                   first_value(arr_date) OVER w AS arr_date, first_value(arr_time) OVER w AS arr_time
            FROM fresh
            WINDOW w AS (PARTITION BY g ORDER BY (arr_time IS NULL), arr_estimated, price_eur, id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
            ORDER BY g, price_eur, id""",
         {"now": now, "t1": config.tier1_days, "t2": config.tier2_days, "s1": s1, "s2": s2, "s3": s3},
     )
-    return [
-        Leg(
-            id=r["id"], origin=r["origin"], dest=r["dest"], dep_date=r["dep_date"], price=r["price_eur"],
-            dep_time=r["dep_time"], dep_not_before=r["dep_not_before"], arr_date=r["arr_date"], arr_time=r["arr_time"],
-            carrier=r["carrier"], stops=r["stops"], source=r["source"], separate_tickets=r["separate_tickets"],
+    return [_leg(r) for r in rows]
+
+
+def _leg(r: dict[str, Any]) -> Leg:
+    return Leg(
+        id=r["id"], origin=r["origin"], dest=r["dest"], dep_date=r["dep_date"], price=r["price_eur"],
+        dep_time=r["dep_time"], dep_not_before=r["dep_not_before"], arr_date=r["arr_date"], arr_time=r["arr_time"],
+        carrier=r["carrier"], stops=r["stops"], source=r["source"], separate_tickets=r["separate_tickets"],
+        duration_min=r["duration_min"], overnight_layover=r["overnight_layover"],
+    )  # fmt: skip
+
+
+def load_bundles(conn: Conn, config: AppConfig, now: datetime) -> list[tuple[Leg, Leg]]:
+    """Return tickets, (out, back). Refreshed at least every few days, else the price is not trusted."""
+    rows = conn.execute(
+        """SELECT id, origin, dest, dep_date, price_eur, dep_time, dep_not_before, arr_date, arr_time, carrier, stops, source, separate_tickets,
+                  duration_min, overnight_layover, bundle
+           FROM fares WHERE active AND bundle IS NOT NULL AND dep_date >= %s::date AND last_seen > %s::timestamptz - make_interval(days => %s)
+           ORDER BY bundle, dep_date, dep_time""",
+        (now, now, config.stale_days[0]),
+    ).fetchall()
+    pairs: dict[str, list[Leg]] = {}
+    for r in rows:
+        pairs.setdefault(r["bundle"], []).append(_leg(r))
+    return [(p[0], p[1]) for p in pairs.values() if len(p) == 2 and p[0].origin != p[1].origin]
+
+
+def retire_bundles(conn: Conn, dest: str, origins: Sequence[str], out: date, back: date, keep: Sequence[str]) -> int:
+    """After a detail search: other stored tickets for the same dates are gone or dearer than its answer."""
+    cur = conn.execute(
+        """UPDATE fares SET active = false WHERE active AND NOT bundle = ANY(%s) AND bundle IN (
+               SELECT o.bundle FROM fares o JOIN fares b ON b.bundle = o.bundle AND b.origin = o.dest
+               WHERE o.dest = %s AND o.origin = ANY(%s) AND o.dep_date = %s AND b.dep_date = %s)""",
+        (list(keep), dest, list(origins), out, back),
+    )
+    return cur.rowcount
+
+
+# --- sweeps ------------------------------------------------------------------------------------------
+
+
+def add_stations(conn: Conn, stations: Iterable[Station]) -> list[str]:
+    """Airports nobody seeded. The time zone is the nearest known airport's, preferably of the same country."""
+    added = []
+    for s in {s.iata: s for s in stations}.values():
+        row = conn.execute(
+            """INSERT INTO airports (iata, name, city, country, country_code, lat, lon, tz)
+               SELECT %(i)s, %(n)s, %(c)s, %(co)s, %(cc)s, %(la)s, %(lo)s, COALESCE(
+                   (SELECT tz FROM airports ORDER BY (country_code <> %(cc)s), (lat - %(la)s) ^ 2 + ((lon - %(lo)s) * cos(radians(%(la)s))) ^ 2 LIMIT 1), 'UTC')
+               ON CONFLICT (iata) DO NOTHING RETURNING iata""",
+            {"i": s.iata, "n": s.name, "c": s.city, "co": s.country, "cc": s.country_code[:2], "la": s.lat, "lo": s.lon},
+        ).fetchone()
+        if row:
+            added.append(row["iata"])
+    return added
+
+
+def save_offers(conn: Conn, task_key: str, offers: Sequence[Offer], now: datetime) -> tuple[int, int]:
+    """The sweep's answer replaces its previous one. Returns (seen, changed prices)."""
+    with conn.transaction(), conn.cursor() as cur:
+        old = {r["dest"]: r["price_eur"] for r in cur.execute("SELECT dest, price_eur FROM city_offers WHERE task_key = %s", (task_key,))}
+        cur.execute("DELETE FROM city_offers WHERE task_key = %s AND NOT dest = ANY(%s)", (task_key, [o.dest for o in offers]))
+        cur.executemany(
+            """INSERT INTO city_offers (task_key, dest, origin, dep_date, dep_time, ret_date, ret_time, nights, price_eur, max_stops, first_seen, seen_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (task_key, dest) DO UPDATE SET origin = EXCLUDED.origin, dep_date = EXCLUDED.dep_date, dep_time = EXCLUDED.dep_time,
+                   ret_date = EXCLUDED.ret_date, ret_time = EXCLUDED.ret_time, nights = EXCLUDED.nights, price_eur = EXCLUDED.price_eur,
+                   max_stops = EXCLUDED.max_stops, seen_at = EXCLUDED.seen_at""",
+            [
+                (task_key, o.dest, o.origin, o.dep_date, o.dep_time, o.ret_date, o.ret_time, o.nights, o.price_eur, o.max_stops, now, now)
+                for o in offers
+            ],
         )
-        for r in rows
-    ]  # fmt: skip
+    return len(offers), sum(old.get(o.dest) != o.price_eur for o in offers)
+
+
+def load_offers(conn: Conn, now: datetime, per_month: int = 6) -> list[Offer]:
+    """Fresh sweep prices: the cheapest few per destination, sweep band and month (a row costs about 100 bytes of traffic)."""
+    rows = conn.execute(
+        """SELECT task_key, origin, dest, dep_date, dep_time, ret_date, ret_time, nights, price_eur, max_stops FROM (
+               SELECT *, row_number() OVER (PARTITION BY dest, split_part(task_key, ':', 3), date_trunc('month', dep_date) ORDER BY price_eur) AS rank
+               FROM city_offers WHERE dep_date >= %s::date AND seen_at > %s::timestamptz - interval '4 days') o
+           WHERE rank <= %s""",
+        (now, now, per_month),
+    )
+    return [Offer(**r) for r in rows]
+
+
+def drop_offer(conn: Conn, dest: str, out_date: date, ret_date: date) -> None:
+    conn.execute("DELETE FROM city_offers WHERE dest = %s AND dep_date = %s AND ret_date = %s", (dest, out_date, ret_date))
+
+
+def drop_past_offers(conn: Conn, now: datetime) -> None:
+    conn.execute("DELETE FROM city_offers WHERE dep_date < %s::date", (now,))
+
+
+def snapshot_offers(conn: Conn, now: datetime) -> None:
+    """Today's median return price per destination and departure month."""
+    conn.execute(
+        """INSERT INTO city_month_daily (dest, dep_month, day, median_price, n)
+           SELECT dest, date_trunc('month', dep_date)::date, %(now)s::date, percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur), count(*)
+           FROM city_offers WHERE dep_date >= %(now)s::date AND seen_at > %(now)s::timestamptz - interval '2 days' GROUP BY 1, 2
+           ON CONFLICT (dest, dep_month, day) DO UPDATE SET median_price = EXCLUDED.median_price, n = EXCLUDED.n""",
+        {"now": now},
+    )
+
+
+def load_leads(conn: Conn, now: datetime, limit: int) -> list[dict[str, Any]]:
+    """Best sweep finds of the last trip computation whose flights are not known yet, one per destination and band."""
+    rows = conn.execute(
+        """SELECT * FROM (
+               SELECT DISTINCT ON (watch_id, dest_in, band) watch_id, band, origin, dest_in AS dest, out_date, ret_date, total_eur, deal_score
+               FROM trip_cache WHERE kind = 'offer' AND out_date >= %s::date AND deal_score IS NOT NULL
+               ORDER BY watch_id, dest_in, band, deal_score DESC) x
+           ORDER BY deal_score DESC LIMIT %s""",
+        (now, limit),
+    )
+    return list(rows)
+
+
+def load_world_dests(conn: Conn) -> dict[str, list[str]]:
+    """Airports the World sweeps ask for by name, per distance class."""
+    rows = conn.execute("SELECT iata, world FROM airports WHERE world IS NOT NULL ORDER BY iata")
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        out.setdefault(r["world"], []).append(r["iata"])
+    return out
+
+
+def deal_stats(conn: Conn, homes: Sequence[str], now: datetime) -> Stats:
+    """Usual prices for the deal engine. Aggregated on the server: a few thousand small rows."""
+    stats = Stats()
+    for direction, home, away in (("out", "origin", "dest"), ("back", "dest", "origin")):
+        for r in conn.execute(
+            f"""SELECT a.country_code AS cc, extract(month FROM f.dep_date)::int AS m,
+                       percentile_cont(0.5) WITHIN GROUP (ORDER BY f.price) AS median, count(*) AS n
+                FROM (SELECT {away} AS away, dep_date, min(price_eur) AS price FROM fares
+                      WHERE bundle IS NULL AND {home} = ANY(%s) AND last_seen > %s::timestamptz - interval '60 days'
+                      GROUP BY {away}, dep_date, COALESCE(group_id, id)) f
+                JOIN airports a ON a.iata = f.away GROUP BY 1, 2""",
+            (list(homes), now),
+        ):
+            stats.leg_country[r["cc"], r["m"], direction] = Sample(float(r["median"]), r["n"])  # type: ignore[index]
+    for r in conn.execute(
+        """SELECT origin, dest, extract(month FROM dep_month)::int AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY median_price) AS median,
+                  count(DISTINCT day) AS n
+           FROM route_month_daily WHERE (origin = ANY(%(h)s) OR dest = ANY(%(h)s)) AND day > %(now)s::date - 400 GROUP BY 1, 2, 3""",
+        {"h": list(homes), "now": now},
+    ):
+        stats.leg_route[r["origin"], r["dest"], r["m"]] = Sample(float(r["median"]), r["n"])
+    for r in conn.execute(
+        """SELECT a.country_code AS cc, extract(month FROM o.dep_date)::int AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY o.price_eur) AS median, count(*) AS n
+           FROM city_offers o JOIN airports a ON a.iata = o.dest WHERE o.seen_at > %s::timestamptz - interval '30 days' GROUP BY 1, 2""",
+        (now,),
+    ):
+        stats.trip_country[r["cc"], r["m"]] = Sample(float(r["median"]), r["n"])
+    for r in conn.execute(
+        """SELECT dest, extract(month FROM dep_month)::int AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY median_price) AS median, count(DISTINCT day) AS n
+           FROM city_month_daily WHERE day > %s::date - 400 GROUP BY 1, 2""",
+        (now,),
+    ):
+        stats.trip_route[r["dest"], r["m"]] = Sample(float(r["median"]), r["n"])
+    return stats
+
+
+def calibration_points(conn: Conn, homes: Sequence[str]) -> list[tuple[float, float]]:
+    """(km, usual return price): the median of every sweep destination and month, and of every stored one-way pair."""
+    rows = conn.execute(
+        """WITH legs AS (
+               SELECT origin, dest, date_trunc('month', dep_date) AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur) AS p, count(*) AS n
+               FROM fares WHERE stops = 0 AND bundle IS NULL GROUP BY 1, 2, 3
+           ), points AS (
+               SELECT o.origin, o.dest, o.p + b.p AS p FROM legs o JOIN legs b ON b.origin = o.dest AND b.dest = o.origin AND b.m = o.m
+               WHERE o.origin = ANY(%(h)s) AND least(o.n, b.n) >= 4
+               UNION ALL
+               SELECT min(origin), dest, percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur) FROM city_offers GROUP BY dest, date_trunc('month', dep_date)
+           )
+           SELECT 12742 * asin(sqrt(sin(radians(d.lat - o.lat) / 2) ^ 2
+                  + cos(radians(o.lat)) * cos(radians(d.lat)) * sin(radians(d.lon - o.lon) / 2) ^ 2)) AS km, p.p
+           FROM points p JOIN airports o ON o.iata = p.origin JOIN airports d ON d.iata = p.dest""",
+        {"h": list(homes)},
+    )
+    return [(float(r["km"]), float(r["p"])) for r in rows]
 
 
 def cheapest_by_route(conn: Conn, today: date) -> tuple[dict[tuple[str, str], Decimal], dict[tuple[str, str], Decimal]]:
     """Lowest current price per route: (direct, with stops)."""
     rows = conn.execute(
-        "SELECT origin, dest, stops > 0 AS connecting, min(price_eur) AS p FROM fares WHERE active AND dep_date >= %s GROUP BY 1, 2, 3", (today,)
+        "SELECT origin, dest, stops > 0 AS connecting, min(price_eur) AS p FROM fares WHERE active AND bundle IS NULL AND dep_date >= %s GROUP BY 1, 2, 3",
+        (today,),
     ).fetchall()
     direct, connecting = ({(r["origin"], r["dest"]): r["p"] for r in rows if r["connecting"] is flag} for flag in (False, True))
     return direct, connecting
@@ -492,22 +649,6 @@ def fares_by_id(conn: Conn, ids: Iterable[int]) -> dict[int, dict[str, Any]]:
     return {r["id"]: r for r in rows}
 
 
-def histories(conn: Conn, ids: Iterable[int]) -> dict[int, list[tuple[datetime, Decimal]]]:
-    """Price history of the FLIGHT behind each fare: at any moment the cheapest price of all its sources."""
-    series: dict[int, dict[int, Series]] = {}
-    for r in conn.execute(
-        """SELECT f.id AS asked, x.id, x.active, x.last_seen, h.seen_at, h.price_eur
-           FROM fares f
-           JOIN fares x ON x.id = f.id OR x.group_id = f.group_id
-           JOIN fare_history h ON h.fare_id = x.id
-           WHERE f.id = ANY(%s) ORDER BY h.seen_at""",
-        (list(set(ids)),),
-    ):
-        s = series.setdefault(r["asked"], {}).setdefault(r["id"], Series([], None if r["active"] else r["last_seen"]))
-        s.points.append((r["seen_at"], r["price_eur"]))
-    return {asked: merge_series(list(parts.values())) for asked, parts in series.items()}
-
-
 def snapshot_medians(conn: Conn, now: datetime) -> None:
     """Today's median price per route and departure month."""
     conn.execute(
@@ -515,7 +656,7 @@ def snapshot_medians(conn: Conn, now: datetime) -> None:
            SELECT origin, dest, date_trunc('month', dep_date)::date, %(now)s::date,
                   percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur), count(*)
            FROM (SELECT origin, dest, dep_date, min(price_eur) AS price_eur   -- one price per flight, not per source
-                 FROM fares WHERE active AND stops = 0 AND dep_date >= %(now)s::date
+                 FROM fares WHERE active AND bundle IS NULL AND stops = 0 AND dep_date >= %(now)s::date
                               AND last_seen > %(now)s::timestamptz - interval '14 days'
                  GROUP BY origin, dest, dep_date, COALESCE(group_id, id)) f
            GROUP BY 1, 2, 3
@@ -524,23 +665,14 @@ def snapshot_medians(conn: Conn, now: datetime) -> None:
     )
 
 
-def load_baselines(conn: Conn, now: datetime) -> dict[tuple[str, str, date], tuple[Decimal, int]]:
-    """30-day median per route and month, with the number of days behind it (today excluded)."""
-    rows = conn.execute(
-        """SELECT origin, dest, dep_month, percentile_cont(0.5) WITHIN GROUP (ORDER BY median_price) AS med, count(*) AS days
-           FROM route_month_daily WHERE day < %(now)s::date AND day >= %(now)s::date - 30 GROUP BY 1, 2, 3""",
-        {"now": now},
-    )
-    return {(r["origin"], r["dest"], r["dep_month"]): (Decimal(str(r["med"])), r["days"]) for r in rows}
-
-
 # --- trips and alerts --------------------------------------------------------------------------------
 
 
 def save_trips(conn: Conn, watch_id: int, trips: Sequence[Trip], now: datetime) -> None:
     columns = (
         "watch_id, trip_key, vacation_days, vacation_estimated, origin, dest_in, dest_out, return_to, out_date, ret_date, "
-        "nights, pattern, total_eur, max_allowed_eur, open_jaw, self_transfer, stops, out_fare_ids, ret_fare_ids, warnings, computed_at"
+        "nights, pattern, total_eur, max_allowed_eur, open_jaw, self_transfer, stops, out_fare_ids, ret_fare_ids, warnings, computed_at, "
+        "kind, band, offer, expected_eur, deal_pct, deal_score, deal_label"
     )
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("DELETE FROM trip_cache WHERE watch_id = %s", (watch_id,))
@@ -550,22 +682,62 @@ def save_trips(conn: Conn, watch_id: int, trips: Sequence[Trip], now: datetime) 
                     (
                         watch_id, t.key, t.vacation.days, t.vacation.estimated, t.out.origin, t.out.dest, t.ret.origin,
                         t.ret.dest, t.out_date, t.ret_date, t.nights, t.pattern, t.total, t.limit, t.open_jaw,
-                        t.self_transfer or t.separate_tickets, t.stops, [x.id for x in t.out.legs], [x.id for x in t.ret.legs],
-                        list(t.warnings), now,
+                        t.self_transfer or t.separate_tickets, t.stops, [x.id for x in t.out.legs if x.id], [x.id for x in t.ret.legs if x.id],
+                        list(t.warnings), now, t.kind, t.band, _offer_json(t), *_deal_columns(t),
                     )
                 )  # fmt: skip
 
 
-def lowest_alerted(conn: Conn, watch_id: int) -> dict[str, Decimal]:
-    rows = conn.execute("SELECT trip_key, min(price_eur) AS p FROM alerts_sent WHERE watch_id = %s GROUP BY 1", (watch_id,))
-    return {r["trip_key"]: r["p"] for r in rows}
+def _deal_columns(t: Trip) -> tuple[Any, ...]:
+    d = t.deal
+    return (d.expected, round(100 * d.pct, 1), round(100 * d.score, 1), d.label) if d else (None, None, None, "")
 
 
-def record_alerts(conn: Conn, rows: Iterable[tuple[int, str, str, Decimal, str]], now: datetime) -> None:
+def _offer_json(t: Trip) -> str | None:
+    """A sweep price has no fares rows: its two directions travel with the trip."""
+    if t.kind != "offer":
+        return None
+    return json.dumps(
+        [
+            {
+                "origin": x.origin, "dest": x.dest, "dep_date": x.dep_date.isoformat(), "dep_time": x.dep_time.isoformat() if x.dep_time else None,
+                "arr_date": x.arr_date.isoformat() if x.arr_date else None, "arr_time": x.arr_time.isoformat() if x.arr_time else None,
+                "price": float(x.price), "booking_url": booking_url(t.out.origin, t.out.dest, t.out_date, t.ret_date),
+            }
+            for x in (t.out.first, t.ret.first)
+        ]
+    )  # fmt: skip
+
+
+@dataclass(frozen=True)
+class Sent:
+    """An alert that went out."""
+
+    trip_key: str
+    dest: str | None
+    out_date: date | None
+    ret_date: date | None
+    price: Decimal
+
+
+def alerts_of(conn: Conn, owner: int) -> list[Sent]:
+    """Lowest price per trip ever reported to this person, upcoming trips only (and old rows without dates)."""
+    rows = conn.execute(
+        """SELECT a.trip_key, min(a.dest) AS dest, min(a.out_date) AS out_date, min(a.ret_date) AS ret_date, min(a.price_eur) AS p
+           FROM alerts_sent a JOIN watches w ON w.id = a.watch_id
+           WHERE w.owner = %s AND (a.out_date IS NULL OR a.out_date >= current_date - 1) GROUP BY 1""",
+        (owner,),
+    )
+    return [Sent(r["trip_key"], r["dest"], r["out_date"], r["ret_date"], r["p"]) for r in rows]
+
+
+def record_alerts(conn: Conn, rows: Iterable[tuple[int, Trip, str, str]], now: datetime) -> None:
+    """(watch, trip, reason, delivery)"""
     with conn.cursor() as cur:
         cur.executemany(
-            "INSERT INTO alerts_sent (watch_id, trip_key, reason, price_eur, delivery, sent_at) VALUES (%s, %s, %s, %s, %s, %s)",
-            [(*r, now) for r in rows],
+            """INSERT INTO alerts_sent (watch_id, trip_key, reason, price_eur, delivery, sent_at, dest, out_date, ret_date)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+            [(w, t.key, reason, t.total, delivery, now, t.out.dest, t.out_date, t.ret_date) for w, t, reason, delivery in rows],
         )
 
 

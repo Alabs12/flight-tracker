@@ -15,12 +15,12 @@ from .sources.google_flights import hour_filter
 from .vacation import is_working_day
 
 Kind = Literal[
-    "kiwi_tunisia", "kiwi_out", "kiwi_back", "tunisair_month", "volotea_pair", "google_calendar", "google_connecting", "ryanair_month", "ryanair_day", "ryanair_returns", "ryanair_hub", "wizz_pair", "discover",
+    "kiwi_tunisia", "kiwi_out", "kiwi_back", "kiwi_sweep", "kiwi_detail", "tunisair_month", "volotea_pair", "google_calendar", "google_connecting", "ryanair_month", "ryanair_day", "ryanair_returns", "ryanair_hub", "wizz_pair", "discover",
 ]  # fmt: skip
 
 # Lower number = fetched earlier in the run.
 # Inside one class the most overdue task wins, so nothing starves when a run is too short for everything.
-P_DISCOVER, P_TUNISIA, P_TUNISIA_CHEAP, P_TUNISIA_CANDIDATE, P_CONNECTING, P_EXPLORE = 0, 10, 20, 25, 28, 30
+P_DISCOVER, P_TUNISIA, P_DETAIL, P_WORLD, P_TUNISIA_CHEAP, P_TUNISIA_CANDIDATE, P_CONNECTING, P_EXPLORE = 0, 10, 14, 16, 20, 25, 28, 30
 NEVER_FETCHED = {1: 1000.0, 2: 8.0, 3: 4.0}  # near dates at once, far dates slip in between refreshes
 CHEAP_ONLY_SLOWDOWN = 2.0
 EMPTY_SLOWDOWN = 2.0  # later dates whose last answer was empty (season not published yet)
@@ -97,12 +97,16 @@ class Needs:
     max_price: Decimal = Decimal(0)
     hubs_wanted: bool = False
     interesting: set[str] = field(default_factory=set)
+    worlds: list[Watch] = field(default_factory=list)
 
     @classmethod
     def from_watches(cls, watches: Iterable[Watch], core: set[str]) -> Needs:
         n = cls()
         for w in watches:
             if not w.active:
+                continue
+            if w.mode == "world":
+                n.worlds.append(w)
                 continue
             if w.mode == "tunisia":
                 n.tunisia_origins |= set(w.origins)
@@ -145,6 +149,8 @@ class PlanInput:
     cheapest: dict[tuple[str, str], Decimal] = field(default_factory=dict)  # direct
     connecting: dict[tuple[str, str], Decimal] = field(default_factory=dict)  # with stops
     state: dict[str, dict[str, Any]] = field(default_factory=dict)
+    leads: list[dict[str, Any]] = field(default_factory=list)  # sweep finds whose flights should be looked up
+    world_dests: dict[str, list[str]] = field(default_factory=dict)  # 'mid' / 'far': airports asked for by name
 
 
 def out_hours(origin: str, needs: Needs, times: dict[str, OriginTimes]) -> set[int | None]:
@@ -164,7 +170,7 @@ def build_tasks(inp: PlanInput) -> list[Task]:
     """All tasks, due or not."""
     needs = Needs.from_watches(inp.watches, inp.core_origins)
     tasks = [
-        *_discover(inp, needs), *_kiwi(inp, needs), *_tunisair(inp, needs), *_volotea(inp, needs),
+        *_discover(inp, needs), *_kiwi(inp, needs), *_world(inp, needs), *_tunisair(inp, needs), *_volotea(inp, needs),
         *_google(inp, needs), *_ryanair(inp, needs), *_wizz(inp, needs),
     ]  # fmt: skip
     unique: dict[str, Task] = {}
@@ -192,7 +198,10 @@ def due_tasks(inp: PlanInput, tasks: list[Task] | None = None) -> list[Task]:
                 continue
         due.append(task)
     due.sort(key=lambda t: (t.priority, -t.overdue, t.order, t.key))
-    return due
+    # A few sweeps per run: the world is spread over the day instead of blocking one run.
+    sweeps = [t for t in due if t.kind == "kiwi_sweep"][inp.config.world_sweeps_per_run :]
+    late = {t.key for t in sweeps}
+    return [t for t in due if t.key not in late]
 
 
 def _is_expensive(inp: PlanInput, a: str, b: str, limit: Decimal) -> bool:
@@ -252,6 +261,52 @@ def _kiwi(inp: PlanInput, needs: Needs) -> list[Task]:
                 if sources:
                     args = {"home": o, "sources": sources, "day": day, "max_stops": max_stops, "max_price": needs.max_price}
                     tasks.append(Task(f"kiwi:back:{o}:{day}:{label}", "kiwi", "kiwi_back", args, hours, P_EXPLORE, tier))
+    return tasks
+
+
+SWEEP_CHUNK = 78  # Kiwi answers with at most 80 cities
+DETAIL_HOURS = 20.0
+
+
+def _world(inp: PlanInput, needs: Needs) -> list[Task]:
+    cfg, tasks = inp.config, []
+    monday = inp.today - timedelta(days=inp.today.weekday())
+    for w in needs.worlds:
+        bands = w.sorted_bands()
+        for i, band in enumerate(bands):
+            origins, nights = sorted(w.origins_for(band)), band.search_nights()
+            # The nearest band asks for "anywhere"; that answer is full of near cities, so the others are asked by name.
+            chunks: list[list[str] | None] = [None] if i == 0 else []
+            named = inp.world_dests.get("far" if i == len(bands) - 1 else "mid", []) if i else []
+            chunks += [named[k : k + SWEEP_CHUNK] for k in range(0, len(named), SWEEP_CHUNK)]
+            if w.dests is not None:
+                chunks = [sorted(w.dests)]
+            label = f"{'-'.join(origins)}:{nights[0]}-{nights[1]}:{band.max_stops}"
+            for week in range((cfg.horizon_days + 6) // 7):
+                first = monday + timedelta(days=7 * week + (3 if band.weekend else 0))  # weekends start on Thursday
+                last = monday + timedelta(days=7 * week + (5 if band.weekend else 6))
+                first = max(first, inp.today + timedelta(days=1))
+                if first > last or (first - inp.today).days > min(cfg.horizon_days, 365):
+                    continue
+                for c, dests in enumerate(chunks):
+                    key = f"kiwi:sweep:{band.name}:{c}:{label}:{monday + timedelta(days=7 * week)}"
+                    args = {"origins": origins, "dests": dests, "date_from": first, "date_to": last, "nights": nights, "max_stops": band.max_stops}
+                    tasks.append(Task(key, "kiwi", "kiwi_sweep", args, cfg.world_sweep_hours, P_WORLD, tier_of((first - inp.today).days, cfg)))
+    watches = {w.id: w for w in needs.worlds}
+    for lead in inp.leads[: cfg.world_details_per_run]:
+        watch = watches.get(lead["watch_id"])
+        mine = next((b for b in watch.sorted_bands() if b.name == lead["band"]), None) if watch else None
+        if watch is None or mine is None:
+            continue
+        nights = (lead["ret_date"] - lead["out_date"]).days
+        args = {
+            "origins": sorted(watch.origins_for(mine)), "dest": lead["dest"], "day": lead["out_date"], "back": lead["ret_date"],
+            "nights": (max(1, nights - 2), nights),  # Kiwi counts nights at the destination, we from departure to departure
+            "price": lead["total_eur"],
+            "max_stops": mine.max_stops,
+        }  # fmt: skip
+        key = f"kiwi:detail:{lead['dest']}:{lead['out_date']}:{nights}:{round(lead['total_eur'])}"  # a new price is a new question
+        tasks.append(Task(key, "kiwi", "kiwi_detail", args, DETAIL_HOURS, P_DETAIL))
     return tasks
 
 

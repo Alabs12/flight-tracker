@@ -15,7 +15,7 @@ from flight_tracker.fx import Fx
 from flight_tracker.http import BROWSER_AGENT, USER_AGENT, CircuitBreaker, NotServed, PoliteClient, SourceBlocked, SourceError, Throttled
 from flight_tracker.replay import ReplayTransport, answer_kiwi
 from flight_tracker.sources import build_sources
-from flight_tracker.sources.kiwi import KiwiSource, bag_text, parse
+from flight_tracker.sources.kiwi import KiwiSource, bag_text, parse, parse_returns, parse_sweep
 from flight_tracker.sources.tunisair import TunisairSource, parse_price
 from flight_tracker.sources.volotea import VoloteaSource
 
@@ -119,6 +119,42 @@ def test_kiwi_errors():
         ask(make(KiwiSource, serve({}, 429)))
     with pytest.raises(SourceError, match="non-JSON"):
         ask(make(KiwiSource, serve("<html>")))
+
+
+def test_kiwi_sweep_is_one_price_per_city_with_dates():
+    far = parse_sweep(load("kiwi_sweep_far.json"), "t", 2)
+    assert len(far.offers) == len({o.dest for o in far.offers}) > 60 and len(far.stations) == len(far.offers)
+    assert all(o.ret_date > o.dep_date and o.nights == (o.ret_date - o.dep_date).days for o in far.offers)
+    assert {o.origin for o in far.offers} <= {"BSL", "SXB", "FKB"} and min(o.price_eur for o in far.offers) > 400
+    tokyo = next(s for s in far.stations if s.iata in ("NRT", "HND"))
+    assert (tokyo.country_code, round(tokyo.lon)) == ("JP", 140)
+    near = parse_sweep(load("kiwi_sweep_near.json"), "t", 1)
+    assert len(near.offers) == 85 and all(1 <= o.nights <= 6 for o in near.offers)
+
+
+def test_kiwi_return_ticket_is_two_halves_of_one_price():
+    pairs = parse_returns(load("kiwi_returns_KUL.json"))
+    out, back = pairs[0]
+    assert out.price_eur + back.price_eur == 601 and abs(out.price_eur - back.price_eur) <= Decimal("0.01")
+    assert out.bundle == back.bundle and out.slot == back.slot and len({p[0].bundle for p in pairs}) == len(pairs)
+    assert (out.dest, back.origin, out.stops) == ("KUL", "KUL", len(out.via)) and out.duration_min > 600
+    assert out.booking_url == back.booking_url and "&return=" in out.booking_url
+    direct = parse_returns(load("kiwi_returns_ZAG.json"))[0][0]
+    assert (direct.flight_no, direct.duration_min, direct.separate_tickets, direct.overnight_layover) == ("FR5870", 90, False, False)
+    assert any(f.overnight_layover for p in pairs for f in p)
+
+
+def test_kiwi_world_requests():
+    seen = []
+    src = make(KiwiSource, serve({"data": {"returnOnePerCityItineraries": {"__typename": "OnePerCityItineraries", "itineraries": []}}}, seen=seen))
+    src.sweep("k", ["BSL", "FKB"], ["JFK", "BKK"], date(2027, 3, 1), date(2027, 3, 7), (7, 9), 2)
+    src.sweep("k", ["BSL"], None, date(2027, 3, 4), date(2027, 3, 6), (2, 4), 1)
+    a, b = (x["variables"]["search"]["itinerary"] for x in seen)
+    assert a["destination"] == {"ids": ["Station:airport:JFK", "Station:airport:BKK"]} and a["nightsCount"] == {"start": 7, "end": 9}
+    assert "destination" not in b and b["outboundDepartureDate"] == {"start": "2027-03-04T00:00:00", "end": "2027-03-06T23:59:59"}
+    assert seen[0]["variables"]["filter"]["allowChangeInboundSource"] is False and seen[0]["variables"]["filter"]["maxStopsCount"] == 2
+    with pytest.raises(SourceError, match="nope"):
+        parse_sweep({"data": {"returnOnePerCityItineraries": {"__typename": "AppError", "error": "nope"}}}, "k", 1)
 
 
 @pytest.mark.parametrize(

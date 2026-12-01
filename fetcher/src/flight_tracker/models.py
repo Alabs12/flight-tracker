@@ -36,6 +36,9 @@ class Fare(BaseModel):
     slot: str
     booking_url: str = ""
     only_flight: bool = False
+    bundle: str | None = None  # two fares of one return ticket share it
+    duration_min: int | None = None
+    overnight_layover: bool = False
 
     @field_validator("price_eur")
     @classmethod
@@ -80,11 +83,70 @@ class Pattern(BaseModel):
     enabled: bool = True
 
 
+class Band(BaseModel):
+    """A distance band of a World watch. None: no limit (km, vacation days) or "follows from the vacation days" (nights)."""
+
+    name: str
+    to_km: float | None = None
+    nights_min: int | None = None
+    nights_max: int | None = None
+    vac_min: float | None = None
+    vac_max: float | None = None
+    penalise: bool = True  # vacation days cost points
+    max_stops: int = 1
+    weekend: bool = False  # the trip must contain a Saturday
+
+    def nights(self) -> tuple[int, int]:
+        """Allowed nights. Without own limits they follow from the vacation days plus the weekends around them."""
+        low = self.nights_min
+        if low is None:
+            low = int(self.vac_min) + 2 if self.vac_min else 1
+        high = self.nights_max
+        if high is None:
+            high = int(self.vac_max) + 2 * (int(self.vac_max) // 5 + 2) if self.vac_max else 21
+        return low, max(low, high)
+
+    def search_nights(self) -> tuple[int, int]:
+        """What the sweeps ask for: nights that fit the vacation days from any weekday."""
+        low, high = self.nights()
+        if self.vac_max is not None and self.nights_max is None:
+            high = min(high, int(self.vac_max) + 1)
+        return low, max(low, high)
+
+    def allows(self, nights: int, vacation: float) -> bool:
+        low, high = self.nights()
+        if not low <= nights <= high:
+            return False
+        return (self.vac_min is None or vacation >= self.vac_min) and (self.vac_max is None or vacation <= self.vac_max)
+
+
+DEFAULT_BANDS = [
+    Band(name="near", to_km=2500, nights_min=2, nights_max=4, weekend=True),
+    Band(name="mid", to_km=6000, nights_min=4, nights_max=9),
+    Band(name="far", vac_min=5, vac_max=8, penalise=False, max_stops=2),
+]
+
+
+class Offer(BaseModel):
+    """Cheapest return trip to a city that a sweep found. Flights not known yet."""
+
+    task_key: str
+    origin: str
+    dest: str
+    dep_date: date
+    dep_time: time | None = None
+    ret_date: date
+    ret_time: time | None = None
+    nights: int
+    price_eur: Decimal
+    max_stops: int = 2
+
+
 class Watch(BaseModel):
     id: int
     owner: int = 1
     name: str = ""
-    mode: Literal["tunisia", "explore"]
+    mode: Literal["tunisia", "explore", "world"]
     origins: list[str]
     dests: list[str] | None = None
     date_from: date | None = None
@@ -98,8 +160,16 @@ class Watch(BaseModel):
     max_stops: int = 0
     max_stopover_hours: int = 48
     interesting_dests: list[str] = Field(default_factory=list)
+    bands: list[Band] = Field(default_factory=list)
+    far_origins: list[str] = Field(default_factory=list)
+    alert_below_eur: Decimal | None = None
     alerts_enabled: bool = True
     active: bool = True
+
+    @field_validator("bands", mode="before")
+    @classmethod
+    def _bands(cls, value: Any) -> Any:
+        return value or []
 
     @field_validator("patterns", mode="before")
     @classmethod
@@ -109,7 +179,7 @@ class Watch(BaseModel):
     def enabled_patterns(self) -> list[Pattern]:
         """Explore without any enabled pattern falls back to the plain nights range."""
         enabled = [p for p in self.patterns if p.enabled]
-        if enabled or self.mode == "tunisia":
+        if enabled or self.mode != "explore":
             return enabled
         return [
             Pattern(
@@ -119,6 +189,17 @@ class Watch(BaseModel):
                 nights_max=self.nights_max,
             )
         ]
+
+    def sorted_bands(self) -> list[Band]:
+        return sorted(self.bands or DEFAULT_BANDS, key=lambda b: float("inf") if b.to_km is None else b.to_km)
+
+    def band_for(self, km: float) -> Band | None:
+        return next((b for b in self.sorted_bands() if b.to_km is None or km < b.to_km), None)
+
+    def origins_for(self, band: Band) -> list[str]:
+        """The last band may start from more airports."""
+        extra = self.far_origins if band.name == self.sorted_bands()[-1].name else []
+        return list(dict.fromkeys([*self.origins, *extra]))
 
     def limit_for(self, *origins: str) -> Decimal:
         """Max total for a trip touching these origins: the strictest limit wins."""

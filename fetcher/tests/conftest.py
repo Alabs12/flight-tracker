@@ -34,6 +34,10 @@ AIRPORTS = {
         airport("DUB", 53.42, -6.27, "Europe/Dublin", "Dublin"),
         airport("BCN", 41.30, 2.08, "Europe/Madrid", "Barcelona"),
         airport("TIA", 41.41, 19.72, "Europe/Tirane", "Tirana"),
+        airport("DXB", 25.25, 55.36, "Asia/Dubai", "Dubai"),
+        airport("JFK", 40.64, -73.78, "America/New_York", "New York"),
+        airport("BKK", 13.69, 100.75, "Asia/Bangkok", "Bangkok"),
+        airport("ZRH", 47.46, 8.55, "Europe/Zurich", "Zurich"),
     )
 }
 ORIGIN_TIMES = {
