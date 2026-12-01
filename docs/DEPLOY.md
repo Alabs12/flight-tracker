@@ -148,7 +148,7 @@ first, and a complete picture after 1 to 2 days of hourly runs.
 - [ ] App → **Health**: newest run `ok` or `partial`, the sources with a recent success, worker `github` is on.
 - [ ] App → **Explore** shows trips, cheapest first; booking links open the right flight.
 - [ ] App → **Tunisia** shows the heatmap once the first BSL/SXB fares are stored.
-- [ ] Telegram: up to 10 deals plus one summary after the first run. A second run does not repeat them.
+- [ ] Telegram: one message with the best deal, with booking buttons. A second run does not repeat it.
 - [ ] **Refresh now** answers "Started. New prices in about 10 minutes." and a run appears under Actions.
 - [ ] Next morning: there are scheduled runs under Actions (`schedule` trigger). GitHub may start them late.
 - [ ] Phone: open the app → Share or menu → **Add to Home Screen**.

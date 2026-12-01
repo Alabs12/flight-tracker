@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from datetime import date
 from decimal import Decimal
 from html import escape
@@ -14,7 +15,7 @@ import httpx
 
 from .alerts import Pick
 from .models import AirportInfo
-from .trips import Journey
+from .trips import Journey, Leg, Trip
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +30,9 @@ AIRLINES = {
 }  # fmt: skip
 
 
+Button = tuple[str, str]  # text, link
+
+
 class TelegramError(Exception):
     pass
 
@@ -40,10 +44,11 @@ class Telegram:
         self.client = httpx.Client(base_url=f"https://api.telegram.org/bot{token}/", timeout=20, transport=transport)
         self.sent = 0
 
-    def send(self, chat_id: str, html: str, buttons: list[tuple[str, str]] | None = None) -> None:
+    def send(self, chat_id: str, html: str, buttons: Sequence[Sequence[Button]] = ()) -> None:
         payload: dict[str, Any] = {"chat_id": chat_id, "text": html, "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}}
-        if buttons:
-            payload["reply_markup"] = {"inline_keyboard": [[{"text": t, "url": u}] for t, u in buttons if u.startswith("http")]}
+        rows = [[{"text": t, "url": u} for t, u in row] for row in buttons]
+        if rows:
+            payload["reply_markup"] = {"inline_keyboard": rows}
         if self.sent:
             self._sleep(1.1)  # at most one message per second per chat
         for attempt in range(4):
@@ -63,6 +68,10 @@ class Telegram:
             if response.status_code >= 500 and attempt < 3:
                 self._sleep(2**attempt)
                 continue
+            if response.status_code == 400 and "reply_markup" in payload and "url" in response.text.lower():
+                del payload["reply_markup"]  # one refused link must not keep the message back, in this run and every next one
+                log.warning("telegram refused a button: %s", response.text[:200])
+                continue
             raise TelegramError(f"HTTP {response.status_code}: {response.text[:200]}")
         raise TelegramError("gave up after retries")
 
@@ -73,7 +82,9 @@ class Telegram:
         return response.json()["result"]
 
 
-TITLES = {"tunisia": "Tunisia deal", "mistake": "Possible mistake fare", "world": "World deal", "weekend": "Weekend deal"}
+TITLES = {"tunisia": "TUNISIA", "mistake": "MISTAKE FARE", "world": "WORLD", "weekend": "WEEKEND"}
+UNKNOWN = "time on booking page"
+MAX_DATES = 2
 
 
 def _day(day: date, year: bool = False) -> str:
@@ -94,53 +105,108 @@ def usually(value: Decimal) -> str:
     return _money(round(float(value) / step) * step)
 
 
-def _stops(journey: Journey) -> str:
+def _flag(code: str) -> str:
+    """Two letters become the country's flag."""
+    return "".join(chr(0x1F1E6 + ord(c) - ord("A")) for c in code.upper()) if len(code) == 2 and code.isascii() and code.isalpha() else ""
+
+
+def _single_ticket(pick: Pick) -> bool:
+    return pick.trip.kind != "legs"
+
+
+def _hop(leg: Leg, fare: dict[str, Any], day: date) -> str:
+    """Like BSL 18:30 → NBE 20:50. Only what is known; another day than the block's is named."""
+    start = f"{leg.origin} {leg.dep_time:%H:%M}" if leg.dep_time is not None else leg.origin
+    if leg.dep_date != day:
+        start = f"{_day(leg.dep_date)} {start}"
+    if leg.dep_time is None or leg.arr_time is None:
+        return f"{start} → {leg.dest}"
+    guess = "~" if fare.get("arr_estimated") and fare.get("arr_time") == leg.arr_time else ""
+    late = (leg.arr_date - leg.dep_date).days if leg.arr_date else 0
+    return f"{start} → {leg.dest} {guess}{leg.arr_time:%H:%M}" + (f" (+{late})" if late > 0 else "")
+
+
+def _stops(journey: Journey, fares: dict[int, dict[str, Any]]) -> str:
     n = journey.stops
-    return "direct" if n == 0 else f"{n} stop{'' if n == 1 else 's'}"
+    if n == 0:
+        return "direct"
+    via: list[str] = []
+    for i, leg in enumerate(journey.legs):
+        via += fares.get(leg.id, {}).get("via") or []
+        if i < len(journey.legs) - 1:
+            via.append(leg.dest)
+    return f"{n} stop{'' if n == 1 else 's'}" + (f" via {', '.join(via)}" if via else "")
 
 
-def _link(pick: Pick, fares: dict[int, dict[str, Any]], web_url: str) -> str:
-    """One link: the booking page when one page books everything, else the trip in the app, else the outbound booking."""
-    urls = [fares.get(leg.id, {}).get("booking_url") or "" for leg in (*pick.trip.out.legs, *pick.trip.ret.legs)]
-    if urls[0] and len(set(urls)) == 1:
-        return urls[0]
-    if web_url:
-        return f"{web_url}/trip?{urlencode({'watch': pick.watch.id, 'key': pick.trip.key})}"
-    return next((u for u in urls if u), "")
+def _airline(leg: Leg, fare: dict[str, Any]) -> str:
+    """Like Tunisair TU713, or Wizz Air without a known number. Empty if unknown."""
+    numbers = [n.strip() for n in (fare.get("flight_no") or "").split("+") if n.strip()]
+    if len(numbers) > 1:
+        return " + ".join(f"{AIRLINES.get(n[:2], '')} {n}".strip() for n in numbers)
+    code = fare.get("carrier") or leg.carrier
+    return " ".join(x for x in (AIRLINES.get(code, code), *numbers) if x)
 
 
-def format_pick(pick: Pick, fares: dict[int, dict[str, Any]], airports: dict[str, AirportInfo], web_url: str) -> str:
-    trip = pick.trip
-    place = airports.get(trip.out.dest)
-    where = f"{place.city}, {place.country}" if place else trip.out.dest
-    carriers = list(dict.fromkeys((fares.get(x.id, {}).get("carrier") or x.carrier) for x in (*trip.out.legs, *trip.ret.legs)))
-    airlines = " + ".join(AIRLINES.get(c, c) for c in carriers if c) or "airline on the booking page"
-    out_stops, back_stops = _stops(trip.out), _stops(trip.ret)
-    stops = out_stops if out_stops == back_stops else f"{out_stops} out, {back_stops} back"
+def _block(title: str, journey: Journey, fares: dict[int, dict[str, Any]], single: bool) -> str:
+    day = journey.first.dep_date
+    way = ", ".join(_hop(x, fares.get(x.id, {}), day) for x in journey.legs)
+    timed = all(x.dep_time is not None for x in journey.legs)
+    names = [_airline(x, fares.get(x.id, {})) for x in journey.legs]
+    airline = " + ".join(dict.fromkeys(names)) if all(names) else UNKNOWN if timed else ""
+    price = "price in the total" if single else f"<b>{_money(journey.price)}</b>"  # a return ticket has no price per direction
+    return "\n".join(
+        (
+            f"<b>{title}</b> {_day(day, year=True)}",
+            escape(", ".join((way, *(() if timed else (UNKNOWN,)), _stops(journey, fares)))),
+            ", ".join(x for x in (escape(airline), price) if x),
+        )
+    )
+
+
+def format_pick(pick: Pick, fares: dict[int, dict[str, Any]], airports: dict[str, AirportInfo]) -> str:
+    """At most 14 lines: header, the two directions, the total."""
+    trip, deal = pick.trip, pick.trip.deal
+    start, place = airports.get(trip.out.origin), airports.get(trip.out.dest)
+    flag = _flag(place.country_code) if place else ""
+    percent = round(100 * deal.pct) if deal is not None else 0
+    header = f"{flag} <b>{TITLES[pick.kind]}</b>".strip() + (f", {percent} % below usual" if percent >= 1 else "")
+    cities = f"{start.city if start else trip.out.origin} → {place.city if place else trip.out.dest}"
     days = _plural(trip.vacation.days, "vacation day") + (" at most" if trip.vacation.estimated else "")
 
-    price = f"<b>{_money(trip.total)}</b>"
-    if trip.deal is not None and trip.deal.pct > 0:
-        price += f", usually ~{usually(trip.deal.expected)} (−{round(100 * trip.deal.pct)} %)"
-    if pick.effective is not None and pick.effective != trip.total:
-        price += f", counts as {_money(pick.effective)} with the vacation days"
-    route = f"{trip.out.origin} → {trip.out.dest}"
-    if trip.ret.origin != trip.out.dest or trip.ret.dest != trip.out.origin:
-        route += f", back {trip.ret.origin} → {trip.ret.dest}"
-    lines = [
-        f"<b>{TITLES[pick.kind]}: {escape(where)}</b>",
-        escape(route),
-        f"{_day(trip.out_date)} – {_day(trip.ret_date, year=True)}, {_plural(trip.nights, 'night')}, {days}",
-        f"{escape(airlines)}, {stops}",
-        price,
-    ]
+    end = [f"Total <b>{_money(trip.total)}</b>" + (f", usually ~{usually(deal.expected)}" if deal is not None else "")]
+    dates: dict[tuple[date, date], Trip] = {(trip.out_date, trip.ret_date): trip}
+    for t in pick.similar:
+        dates.setdefault((t.out_date, t.ret_date), t)
+    others = [f"{_day(t.out_date)} – {_day(t.ret_date)} {_money(t.total)}" for t in list(dates.values())[1 : 1 + MAX_DATES]]
+    if others:
+        end.append("Other dates: " + ", ".join(others))
     if trip.self_transfer or trip.separate_tickets:
-        lines.append("Separate tickets: no protection by the airlines if a flight is late.")
-    if pick.similar:
-        others = [f"{_day(t.out_date)} – {_day(t.ret_date)} {_money(t.total)}" for t in pick.similar[:3]]
-        more = len(pick.similar) - len(others)
-        lines.append("Also " + ", ".join(others) + (f" and {more} more" if more else ""))
-    link = _link(pick, fares, web_url)
-    if link.startswith("http"):
-        lines.append(f'<a href="{escape(link, quote=True)}">Open</a>')
-    return "\n".join(lines)
+        end.append("⚠️ Self-transfer: separate tickets")
+    single = _single_ticket(pick)
+    return "\n\n".join(
+        (
+            f"{header}\n{escape(cities)}, {_plural(trip.nights, 'night')}, {days}",
+            _block("OUTBOUND", trip.out, fares, single),
+            _block("RETURN", trip.ret, fares, single),
+            "\n".join(end),
+        )
+    )
+
+
+def pick_buttons(pick: Pick, fares: dict[int, dict[str, Any]], web_url: str) -> list[list[Button]]:
+    """Booking in the first row, the app below. Links that are not known are left out."""
+
+    def link(leg: Leg) -> str:
+        return fares.get(leg.id, {}).get("booking_url") or ""
+
+    trip = pick.trip
+    if _single_ticket(pick):
+        book = [("Book trip", link(trip.out.first) or link(trip.ret.first))]
+    else:
+        book = []
+        for name, journey in (("Book outbound", trip.out), ("Book return", trip.ret)):
+            many = len(journey.legs) > 1  # a self-transfer is booked in parts
+            book += [(f"{name} {i}" if many else name, link(x)) for i, x in enumerate(journey.legs, 1)]
+    app = [("Open in app", f"{web_url}/trip?{urlencode({'watch': pick.watch.id, 'key': trip.key})}")]
+    rows = [[b for b in row if b[1].startswith(("http://", "https://"))] for row in (book, app)]
+    return [row for row in rows if row]

@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import replace
 from datetime import date
 from decimal import Decimal
+from urllib.parse import quote_plus
 
+import httpx
 import pytest
 from conftest import AIRPORTS
 from helpers import explore, leg, tunisia, world
@@ -14,16 +17,16 @@ from flight_tracker.alerts import Pick, choose, effective_price, is_repeat, wort
 from flight_tracker.config import AppConfig
 from flight_tracker.db import Sent
 from flight_tracker.deals import Deal
-from flight_tracker.telegram import format_pick, usually
+from flight_tracker.telegram import Telegram, format_pick, pick_buttons, usually
 from flight_tracker.trips import Journey, Trip
 from flight_tracker.vacation import VacationCost
 
 CFG = AppConfig()
 PLACES = {
     **{
-        k: a.model_copy(update={"country": c})
+        k: a.model_copy(update={"country_code": c})
         for k, a in AIRPORTS.items()
-        for c in [{"BKK": "Thailand", "NBE": "Tunisia", "BUD": "Hungary", "JFK": "United States"}.get(k, "Spain")]
+        for c in [{"BKK": "TH", "NBE": "TN", "BUD": "HU", "JFK": "US"}.get(k, "ES")]
     },
 }
 
@@ -175,46 +178,125 @@ def test_similar_trips_go_into_one_message():
     assert p.trip is a and p.similar == [b]
 
 
-def test_message_text():
-    t = trip(500, "BKK", out="2027-03-05", back="2027-03-13", usual=1034, vac=5.5)
-    p = Pick("world", world(), t, [trip(508, "BKK", out="2027-03-06", back="2027-03-14")])
-    fares = {x.id: {"booking_url": "https://www.kiwi.com/deep?from=BSL&to=BKK", "carrier": c} for x, c in ((t.out.first, "TK"), (t.ret.first, "EK"))}
-    text = format_pick(p, fares, PLACES, "https://app.example")
+def tunisia_fares(t: Trip) -> dict:
+    return {
+        t.out.first.id: {"booking_url": "https://tunisair/out", "carrier": "TU", "flight_no": "TU713", "via": []},
+        t.ret.first.id: {"booking_url": "https://wizz/back", "carrier": "W6", "flight_no": "", "via": []},
+    }
+
+
+def test_message_text_separate_tickets():
+    t = trip(122, "NBE", usual=185, vac=2.5)
+    p = Pick("tunisia", tunisia(), t, [trip(125, "NBE", out=f"2027-02-{d:02d}", back=f"2027-02-{d + 2:02d}") for d in (6, 5, 7, 8)], Decimal(147))
+    text = format_pick(p, tunisia_fares(t), PLACES)
     assert text.splitlines() == [
-        "<b>World deal: Bangkok, Thailand</b>",
-        "BSL → BKK",
-        "Fri 5 Mar – Sat 13 Mar 2027, 8 nights, 5.5 vacation days",
-        "Turkish + Emirates, direct",
-        "<b>500 €</b>, usually ~1.030 € (−52 %)",
-        "Also Sat 6 Mar – Sun 14 Mar 508 €",
-        '<a href="https://www.kiwi.com/deep?from=BSL&amp;to=BKK">Open</a>',
+        "🇹🇳 <b>TUNISIA</b>, 34 % below usual",
+        "Basel → Enfidha, 2 nights, 2.5 vacation days",
+        "",
+        "<b>OUTBOUND</b> Fri 5 Feb 2027",
+        "BSL 18:30 → NBE 20:10, direct",
+        "Tunisair TU713, <b>61 €</b>",
+        "",
+        "<b>RETURN</b> Sun 7 Feb 2027",
+        "NBE 18:00 → BSL 19:40, direct",
+        "Wizz Air, <b>61 €</b>",
+        "",
+        "Total <b>122 €</b>, usually ~185 €",
+        "Other dates: Sat 6 Feb – Mon 8 Feb 125 €, Sun 7 Feb – Tue 9 Feb 125 €",  # two at most, the same dates are no other dates
+    ]
+    assert pick_buttons(p, tunisia_fares(t), "https://app.example") == [
+        [("Book outbound", "https://tunisair/out"), ("Book return", "https://wizz/back")],
+        [("Open in app", f"https://app.example/trip?watch=1&key={quote_plus(t.key)}")],
     ]
 
 
-def test_exactly_one_link_the_app_when_there_are_two_tickets():
-    t = trip(50, usual=120)
-    fares = {t.out.first.id: {"booking_url": "https://wizz"}, t.ret.first.id: {"booking_url": "https://easyjet"}}
-    text = format_pick(Pick("weekend", explore(), t), fares, PLACES, "https://app.example")
-    assert text.count("<a ") == 1 and "https://app.example/trip?watch=2&amp;key=BSL-BUD%3A2027-02-05%7C" in text
-    assert "https://wizz" in format_pick(Pick("weekend", explore(), t), fares, PLACES, "")
-    assert "<a " not in format_pick(Pick("weekend", explore(), t), {}, PLACES, "")
+def test_message_text_single_ticket():
+    t = trip(500, "BKK", out="2027-03-05", back="2027-03-13", usual=1034, vac=5.5, kind="bundle")
+    out = replace(t.out.first, stops=1, arr_date=date(2027, 3, 6))
+    t = replace(t, out=Journey((out,)))
+    url = "https://www.kiwi.com/deep?from=BSL&to=BKK"
+    fares = {
+        out.id: {"booking_url": url, "carrier": "TK", "flight_no": "TK1924+TK68", "via": ["IST"], "arr_time": out.arr_time, "arr_estimated": True},
+        t.ret.first.id: {"booking_url": url, "carrier": "EK", "flight_no": "EK1", "via": []},
+    }
+    p = Pick("world", world(), t)
+    lines = format_pick(p, fares, PLACES).splitlines()
+    assert lines[:2] == ["🇹🇭 <b>WORLD</b>, 52 % below usual", "Basel → Bangkok, 8 nights, 5.5 vacation days"]
+    assert lines[4:6] == ["BSL 18:30 → BKK ~20:10 (+1), 1 stop via IST", "Turkish TK1924 + Turkish TK68, price in the total"]
+    assert lines[-1] == "Total <b>500 €</b>, usually ~1.030 €"
+    assert pick_buttons(p, fares, "https://app.example")[0] == [("Book trip", url)]
 
 
-def test_tunisia_message_shows_what_it_counts_as():
+def test_unknown_times_and_airlines_keep_the_price():
     t = trip(70, "NBE", vac=1.0)
-    text = format_pick(Pick("tunisia", tunisia(), t, [], Decimal(80)), {}, PLACES, "")
-    assert "<b>Tunisia deal: Enfidha, Tunisia</b>" in text and "<b>70 €</b>, counts as 80 € with the vacation days" in text
-    assert "1 vacation day" in text and "usually" not in text
+    bare = replace(t.out.first, dep_time=None, arr_time=None, arr_date=None, carrier="")
+    dated = replace(t.ret.first, dep_time=None, arr_time=None, arr_date=None, carrier="TU")
+    text = format_pick(Pick("tunisia", tunisia(), replace(t, out=Journey((bare,)), ret=Journey((dated,)))), {}, PLACES)
+    assert text.splitlines() == [
+        "🇹🇳 <b>TUNISIA</b>",
+        "Basel → Enfidha, 2 nights, 1 vacation day",
+        "",
+        "<b>OUTBOUND</b> Fri 5 Feb 2027",
+        "BSL → NBE, time on booking page, direct",
+        "<b>35 €</b>",
+        "",
+        "<b>RETURN</b> Sun 7 Feb 2027",
+        "NBE → BSL, time on booking page, direct",
+        "Tunisair, <b>35 €</b>",
+        "",
+        "Total <b>70 €</b>",  # nothing stored to compare with
+    ]
+    timed = replace(t, out=Journey((replace(t.out.first, carrier=""),)))
+    assert "BSL 18:30 → NBE 20:10, direct\ntime on booking page, <b>35 €</b>" in format_pick(Pick("tunisia", tunisia(), timed), {}, PLACES)
+    no_arrival = replace(t, out=Journey((replace(t.out.first, arr_time=None),)))
+    assert "BSL 18:30 → NBE, direct" in format_pick(Pick("tunisia", tunisia(), no_arrival), {}, PLACES)
 
 
-def test_open_jaw_stops_separate_tickets_and_escaping():
+def test_self_transfer_open_jaw_and_escaping():
     t = trip(60, usual=160)
-    out = Journey((replace(t.out.first, stops=1, separate_tickets=True),))
+    hub = Journey(
+        (leg("BSL-STN", "2027-02-05", 10, "18:30", "19:10", carrier="FR"), leg("STN-BUD", "2027-02-06", 20, "07:00", "10:20", carrier="W6"))
+    )
     back = Journey((replace(t.ret.first, dest="FKB"),))
+    t = replace(t, out=hub, ret=back)
     places = {**PLACES, "BUD": PLACES["BUD"].model_copy(update={"city": "A & B"})}
-    text = format_pick(Pick("mistake", explore(), replace(t, out=out, ret=back)), {}, places, "")
-    assert "Possible mistake fare: A &amp; B" in text and "BSL → BUD, back BUD → FKB" in text
-    assert "1 stop out, direct back" in text and "no protection" in text
+    fares = {x.id: {"booking_url": f"https://x/{i}", "via": []} for i, x in enumerate((*hub.legs, *back.legs))}
+    p = Pick("mistake", explore(), t, [trip(62, out="2027-02-06", back="2027-02-08")])
+    text = format_pick(p, fares, places)
+    assert "<b>MISTAKE FARE</b>, 62 % below usual" in text and "Basel → A &amp; B, " in text
+    assert "BSL 18:30 → STN 19:10, Sat 6 Feb STN 07:00 → BUD 10:20, 1 stop via STN\nRyanair + Wizz Air, <b>30 €</b>" in text
+    assert "BUD 18:00 → FKB 19:40" in text and text.endswith("\n⚠️ Self-transfer: separate tickets")
+    assert len(text.splitlines()) == 14  # the longest there is
+    assert pick_buttons(p, fares, "") == [[("Book outbound 1", "https://x/0"), ("Book outbound 2", "https://x/1"), ("Book return", "https://x/2")]]
+    kiwi = replace(trip(60), out=Journey((replace(t.ret.first, separate_tickets=True),)))
+    assert "⚠️" in format_pick(Pick("weekend", explore(), kiwi), {}, places)
+    assert "⚠️" not in format_pick(Pick("weekend", explore(), trip(60)), {}, places)  # two tickets, but nothing to miss
+
+
+def test_no_links_no_buttons():
+    p = Pick("weekend", explore(), trip(50, usual=120))
+    assert pick_buttons(p, {}, "") == []
+    assert [[t for t, _ in row] for row in pick_buttons(p, {}, "https://app.example")] == [["Open in app"]]
+    assert "below usual" not in format_pick(Pick("weekend", explore(), trip(130, usual=120)), {}, PLACES)
+
+
+def test_buttons_are_sent_as_an_inline_keyboard_and_a_refused_link_does_not_keep_the_message_back():
+    seen: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        bad = "reply_markup" in seen[-1] and "bad" in json.dumps(seen[-1])
+        return httpx.Response(400, json={"description": "Bad Request: BUTTON_URL_INVALID"}) if bad else httpx.Response(200, json={"ok": True})
+
+    telegram = Telegram("T", transport=httpx.MockTransport(handler), sleep=lambda _s: None)
+    telegram.send("1", "x", [[("A", "https://a"), ("B", "https://b")], [("C", "https://c")]])
+    assert seen[0]["parse_mode"] == "HTML" and seen[0]["reply_markup"] == {
+        "inline_keyboard": [[{"text": "A", "url": "https://a"}, {"text": "B", "url": "https://b"}], [{"text": "C", "url": "https://c"}]]
+    }
+    telegram.send("1", "y", [[("A", "https://bad")]])
+    assert len(seen) == 3 and "reply_markup" not in seen[2]
+    telegram.send("1", "z")
+    assert "reply_markup" not in seen[3]
 
 
 def test_usually_is_rounded():

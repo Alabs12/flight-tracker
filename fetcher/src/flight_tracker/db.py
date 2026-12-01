@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -16,7 +16,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .config import REPO_ROOT, AppConfig
-from .deals import Prior, Sample, Stats
+from .deals import TUNISIA, Prior, Sample, Stats
 from .models import AirportInfo, Fare, Offer, OriginTimes, Route, Station, Watch
 from .redact import redact
 from .sources.kiwi import booking_url
@@ -627,7 +627,51 @@ def deal_stats(conn: Conn, homes: Sequence[str], prior: Prior, now: datetime) ->
         (now,),
     ):
         stats.trip_route[r["dest"], r["m"]] = Sample(float(r["median"]), r["n"])
+    _tunisia_stats(conn, stats, now)
     return stats
+
+
+def _tunisia_stats(conn: Conn, stats: Stats, now: datetime) -> None:
+    """Medians of the trips stored by the last run (sweep prices without flights left out), and the lowest prices
+    stored until yesterday: today's own find must not be what it is compared with."""
+    trips = """WITH t AS (
+                   SELECT DISTINCT ON (trip_key) origin, dest_in AS dest, extract(month FROM out_date)::int AS m, total_eur AS price
+                   FROM trip_cache JOIN airports a ON a.iata = dest_in
+                   WHERE a.country_code = %(tn)s AND kind <> 'offer' ORDER BY trip_key, total_eur)"""
+    args = {"tn": TUNISIA, "until": now - timedelta(days=1)}
+    for r in conn.execute(
+        trips + " SELECT origin, dest, m, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS median, count(*) AS n FROM t GROUP BY 1, 2, 3", args
+    ):
+        stats.tunisia_route[r["origin"], r["dest"], r["m"]] = Sample(float(r["median"]), r["n"])
+    for r in conn.execute(
+        trips
+        + """ SELECT m.m, percentile_cont(0.5) WITHIN GROUP (ORDER BY price) AS median, count(*) AS n
+              FROM generate_series(1, 12) AS m(m) JOIN t ON (t.m - m.m + 12) %% 12 IN (0, 1, 11) GROUP BY 1""",
+        args,
+    ):
+        stats.tunisia_month[r["m"]] = Sample(float(r["median"]), r["n"])
+    for r in conn.execute(
+        """SELECT f.origin, f.dest, extract(month FROM f.dep_date)::int AS m, f.bundle IS NOT NULL AS ticket,
+                  f.dest IN (SELECT iata FROM airports WHERE country_code = %(tn)s) AS out, min(h.price_eur)::float8 AS lowest
+           FROM fares f JOIN fare_history h ON h.fare_id = f.id
+           WHERE h.seen_at <= %(until)s AND (f.origin IN (SELECT iata FROM airports WHERE country_code = %(tn)s)
+                                             OR f.dest IN (SELECT iata FROM airports WHERE country_code = %(tn)s))
+           GROUP BY 1, 2, 3, 4, 5""",
+        args,
+    ):
+        key = (r["origin"], r["dest"], r["m"])
+        if not r["ticket"]:
+            stats.lowest_leg[key] = r["lowest"]
+        elif r["out"]:
+            stats.lowest_ticket[key] = 2 * r["lowest"]  # each half carries half of the ticket's price
+    for r in conn.execute(
+        """SELECT o.origin, o.dest, extract(month FROM o.dep_date)::int AS m, min(o.price_eur)::float8 AS lowest
+           FROM city_offers o JOIN airports a ON a.iata = o.dest
+           WHERE a.country_code = %(tn)s AND o.first_seen <= %(until)s GROUP BY 1, 2, 3""",
+        args,
+    ):
+        key = (r["origin"], r["dest"], r["m"])
+        stats.lowest_ticket[key] = min(r["lowest"], stats.lowest_ticket.get(key, r["lowest"]))
 
 
 def calibration_points(conn: Conn, homes: Sequence[str]) -> list[tuple[float, float]]:
@@ -662,7 +706,13 @@ def cheapest_by_route(conn: Conn, today: date) -> tuple[dict[tuple[str, str], De
 
 
 def fares_by_id(conn: Conn, ids: Iterable[int]) -> dict[int, dict[str, Any]]:
-    rows = conn.execute("SELECT * FROM fares WHERE id = ANY(%s)", (list(set(ids)),))
+    """Fares of a message. A flight number the cheapest source does not tell comes from another one of the same flight."""
+    rows = conn.execute(
+        """SELECT f.*, COALESCE(NULLIF(f.flight_no, ''), (SELECT g.flight_no FROM fares g WHERE g.group_id = f.group_id AND g.flight_no <> ''
+                                                          ORDER BY g.last_seen DESC LIMIT 1), '') AS flight_no
+           FROM fares f WHERE f.id = ANY(%s)""",
+        (list(set(ids)),),
+    )
     return {r["id"]: r for r in rows}
 
 

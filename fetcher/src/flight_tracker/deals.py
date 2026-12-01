@@ -9,6 +9,9 @@ calibration). The stored median is the exact route's once 7 days of it are known
 destination country's in the same calendar month (15 fares make it count fully). The country's is kept as a
 factor: every fare is divided by the prior of its own distance first, or else Tenerife would make Barcelona
 look cheap and Los Angeles New York.
+
+Trips to Tunisia never use the prior: there "usually" is the median of the trips we stored ourselves, and without
+enough of them there is no "usually" and no label.
 """
 
 from __future__ import annotations
@@ -28,6 +31,9 @@ if TYPE_CHECKING:
 
 Label = Literal["", "deal", "mistake"]
 NIGHT_END = time(5, 0)
+TUNISIA = "TN"
+MIN_STORED_TRIPS = 5  # a Tunisia median of fewer trips says nothing
+MISTAKE_BELOW_LOWEST = 30  # Tunisia: a mistake fare is also this many % below everything stored before
 MISTAKE_WEIGHT = 0.5  # "possible mistake fare" is a strong claim: at least half of "usually" must be real data
 
 
@@ -78,6 +84,12 @@ class Stats:
     # Exact route and month: median in euros. count = days
     leg_route: dict[tuple[str, str, int], Sample] = field(default_factory=dict)
     trip_route: dict[tuple[str, int], Sample] = field(default_factory=dict)  # (destination, month)
+    # Tunisia: medians of our stored trips, in euros. count = trips
+    tunisia_route: dict[tuple[str, str, int], Sample] = field(default_factory=dict)  # (origin, destination, month)
+    tunisia_month: dict[int, Sample] = field(default_factory=dict)  # any airports, the month and its neighbours
+    # Tunisia: lowest price stored until yesterday, per route and month
+    lowest_leg: dict[tuple[str, str, int], float] = field(default_factory=dict)
+    lowest_ticket: dict[tuple[str, str, int], float] = field(default_factory=dict)  # return tickets, month of departure
 
 
 @dataclass(frozen=True)
@@ -137,6 +149,26 @@ class Engine:
         value, weight = blend(prior, by_country, by_route, self.full_fares, self.full_days)
         return max(value, 1.0), weight
 
+    def to_tunisia(self, trip: Trip) -> bool:
+        return self.countries.get(trip.out.dest) == TUNISIA
+
+    def usual_tunisia(self, trip: Trip) -> float | None:
+        """Median of our stored trips: same airports and month, else all of Tunisia within a month."""
+        month = trip.out_date.month
+        for sample in (self.stats.tunisia_route.get((trip.out.origin, trip.out.dest, month)), self.stats.tunisia_month.get(month)):
+            if sample and sample.count >= MIN_STORED_TRIPS and sample.median > 0:
+                return sample.median
+        return None
+
+    def lowest_tunisia(self, trip: Trip) -> float | None:
+        """What the cheapest trip on this route and month could have cost with everything stored until yesterday."""
+        out, back, s = trip.out, trip.ret, self.stats
+        known = [s.lowest_ticket.get((out.origin, out.dest, trip.out_date.month))]
+        there = s.lowest_leg.get((out.origin, out.dest, trip.out_date.month))
+        home = s.lowest_leg.get((back.origin, back.dest, trip.ret_date.month))
+        known.append(there + home if there is not None and home is not None else None)
+        return min((x for x in known if x is not None), default=None)
+
     def penalty(self, trip: Trip, penalise_vacation: bool = True) -> float:
         p = self.penalties
         total = p.vacation_day * trip.vacation.days if penalise_vacation else 0.0
@@ -150,13 +182,26 @@ class Engine:
         total += p.night_departure * sum(leaves_at_night(j.first.dep_time) for j in (trip.out, trip.ret))
         return total
 
-    def rate(self, trip: Trip, penalise_vacation: bool = True) -> Deal:
-        expected, weight = self.expected(trip)
+    def rate(self, trip: Trip, penalise_vacation: bool = True) -> Deal | None:
+        """None: a Tunisia trip without enough stored trips to compare with."""
+        tunisian = self.to_tunisia(trip)
+        if tunisian:
+            usual = self.usual_tunisia(trip)
+            if usual is None:
+                return None
+            expected, weight = usual, 1.0
+        else:
+            expected, weight = self.expected(trip)
         price, penalty = float(trip.total), self.penalty(trip, penalise_vacation)
         pct = 1 - price / expected
+        label = self.label(pct, weight)
+        if tunisian and label == "mistake":
+            lowest = self.lowest_tunisia(trip)
+            if lowest is None or round(100 * (1 - price / lowest), 1) < MISTAKE_BELOW_LOWEST:
+                label = "deal"
         return Deal(
             expected=Decimal(str(round(expected, 2))), pct=pct, score=1 - (price + penalty) / expected, penalty=Decimal(str(round(penalty, 2))),
-            label=self.label(pct, weight), weight=weight,
+            label=label, weight=weight,
         )  # fmt: skip
 
     def label(self, pct: float, weight: float = 1.0) -> Label:

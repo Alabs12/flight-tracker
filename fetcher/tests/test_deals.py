@@ -16,7 +16,7 @@ from flight_tracker.geo import distance_km
 from flight_tracker.trips import Journey, Trip
 from flight_tracker.vacation import VacationCost
 
-COUNTRY = {"BCN": "ES", "BUD": "HU", "BKK": "TH", "JFK": "US", "BSL": "FR", "FKB": "DE"}
+COUNTRY = {"BCN": "ES", "BUD": "HU", "BKK": "TH", "JFK": "US", "BSL": "FR", "FKB": "DE", "NBE": "TN", "TUN": "TN"}
 KM = {(a, b): distance_km(AIRPORTS[a], AIRPORTS[b]) for a in AIRPORTS for b in AIRPORTS if a != b}
 
 
@@ -144,6 +144,57 @@ def test_a_mistake_fare_needs_real_data_behind_usually():
 def test_limits_are_settings():
     assert flat(100, deal_pct=30, mistake_pct=50).rate(trip(65)).label == "deal"
     assert flat(100, deal_pct=30, mistake_pct=50).rate(trip(50)).label == "mistake"
+
+
+# --- Tunisia -----------------------------------------------------------------------------------------
+
+
+def tunisia(route=None, month=None, legs=None, tickets=None, **prior) -> Engine:
+    """With plenty of data that must not matter: everything else says about 370 euros."""
+    noise = Stats(
+        leg_country={("TN", 2, d): Sample(2.5, 99) for d in ("out", "back")}, trip_country={("TN", 2): Sample(2.5, 99)},
+        leg_route={("BSL", "NBE", 2): Sample(185, 99), ("NBE", "BSL", 2): Sample(185, 99)}, trip_route={("NBE", 2): Sample(370, 99)},
+        tunisia_route=route or {}, tunisia_month=month or {}, lowest_leg=legs or {}, lowest_ticket=tickets or {},
+    )  # fmt: skip
+    return engine(noise)
+
+
+def test_usual_in_tunisia_is_the_median_of_stored_trips_never_the_distance():
+    e = tunisia({("BSL", "NBE", 2): Sample(130, 5), ("SXB", "NBE", 2): Sample(90, 50)}, {2: Sample(110, 60)})
+    for kind in ("legs", "bundle", "offer"):
+        deal = e.rate(trip(122, "NBE", kind=kind))
+        assert (deal.expected, round(100 * deal.pct), deal.label) == (130, 6, "")
+
+
+def test_tunisia_falls_back_to_the_country_and_neighbouring_months():
+    month = {2: Sample(110, 5)}
+    assert tunisia({("BSL", "NBE", 2): Sample(300, 4)}, month).rate(trip(99, "NBE")).expected == 110  # four trips say nothing
+    assert tunisia({("BSL", "TUN", 2): Sample(300, 9)}, month).rate(trip(99, "NBE")).expected == 110
+    assert tunisia({("BSL", "NBE", 3): Sample(300, 9)}, month).rate(trip(99, "NBE")).expected == 110
+
+
+def test_without_stored_trips_tunisia_has_no_usual_price():
+    assert tunisia().rate(trip(20, "NBE")) is None
+    assert tunisia(month={2: Sample(110, 4)}).rate(trip(20, "NBE")) is None
+    assert tunisia().rate(trip(50)) is not None  # everywhere else as before
+
+
+USUAL = {("BSL", "NBE", 2): Sample(130, 50)}
+LEGS = {("BSL", "NBE", 2): 30.0, ("NBE", "BSL", 2): 40.0}
+
+
+@pytest.mark.parametrize(("price", "label"), [(49, "mistake"), (49.10, "deal"), (52, "deal"), (78, "deal"), (79, "")])
+def test_a_tunisian_mistake_fare_is_also_thirty_percent_below_the_lowest_stored(price, label):
+    assert tunisia(USUAL, legs=LEGS).rate(trip(price, "NBE")).label == label
+
+
+def test_lowest_stored_price_counts_tickets_and_the_month_of_each_leg():
+    assert tunisia(USUAL, legs=LEGS, tickets={("BSL", "NBE", 2): 60.0}).rate(trip(45, "NBE")).label == "deal"
+    assert tunisia(USUAL, tickets={("BSL", "NBE", 2): 60.0}).rate(trip(42, "NBE")).label == "mistake"
+    assert tunisia(USUAL).rate(trip(10, "NBE")).label == "deal"  # nothing to compare with
+    late = trip(40, "NBE", out="2027-02-27", back="2027-03-01")
+    assert tunisia(USUAL, legs=LEGS).rate(late).label == "deal"  # nothing known about the way back in March
+    assert tunisia(USUAL, legs={**LEGS, ("NBE", "BSL", 3): 40.0}).rate(late).label == "mistake"
 
 
 # --- penalties ---------------------------------------------------------------------------------------

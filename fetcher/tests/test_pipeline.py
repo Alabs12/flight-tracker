@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from datetime import date, timedelta
 from decimal import Decimal
+from statistics import median
 
 import httpx
 import pytest
@@ -147,7 +148,8 @@ def test_run_over_recorded_responses_builds_real_trips(conn):
     assert best["trip_key"] == "FKB-BNX:2027-01-22|BNX-FKB:2027-01-25" and best["total_eur"] == Decimal("46.64")
     assert len(telegram.messages) == 1  # exactly one, whatever was found
     first = telegram.messages[0]["text"]
-    assert "usually ~" in first and first.count("<a ") == 1
+    assert "OUTBOUND" in first and "RETURN" in first and len(first.splitlines()) < 15 and "<a " not in first
+    assert telegram.messages[0]["reply_markup"]["inline_keyboard"][-1][0]["text"] == "Open in app"
     assert {r["source"] for r in conn.execute("SELECT source FROM runs")} == {"total", "kiwi", "tunisair", "volotea", "ryanair", "wizz"}
     assert one(conn, "SELECT status FROM runs WHERE source = 'total'") == "ok"
     assert one(conn, "SELECT count(*) FROM routes WHERE source = 'ryanair' AND status = 'active'") > 50
@@ -169,7 +171,7 @@ def test_tunisia_alert_and_no_repeats_across_runs(conn):
 
     store_tunisia(conn, 25, 25)  # 50 plus 3 vacation days = 80: just in
     first = deals(NOW)
-    assert len(first) == 1 and "Tunisia deal" in first[0] and "<b>50 €</b>" in first[0] and "counts as 80 €" in first[0]
+    assert len(first) == 1 and "🇹🇳 <b>TUNISIA</b>" in first[0] and "Total <b>50 €</b>" in first[0] and "usually" not in first[0]
     assert deals(NOW + timedelta(hours=1)) == []
     store_tunisia(conn, 15.5, 25, NOW + timedelta(hours=2))  # 9.50 cheaper: not enough
     assert deals(NOW + timedelta(hours=2)) == []
@@ -372,10 +374,13 @@ def test_sweeps_fill_the_world(conn):
     assert result.stats["kiwi"].failed == 0 and len(transport.asked) == 8  # a few per run, the rest later
     assert one(conn, "SELECT count(DISTINCT dest) FROM city_offers") > 60
     assert one(conn, "SELECT count(*) FROM city_month_daily") > 60
-    rows = conn.execute("SELECT * FROM trip_cache ORDER BY deal_score DESC").fetchall()
+    rows = conn.execute("SELECT * FROM trip_cache ORDER BY deal_score DESC NULLS LAST").fetchall()
     assert rows and {r["kind"] for r in rows} == {"offer"}
+    tunisian = {r["iata"] for r in conn.execute("SELECT iata FROM airports WHERE country_code = 'TN'")}
     for r in rows:
-        assert r["expected_eur"] > 0 and r["deal_pct"] is not None and r["out_fare_ids"] == [] and len(r["offer"]) == 2
+        rated = r["expected_eur"] is not None and r["expected_eur"] > 0 and r["deal_pct"] is not None
+        assert rated is (r["dest_in"] not in tunisian)  # no trips to Tunisia stored yet, so nothing is usual there
+        assert r["out_fare_ids"] == [] and len(r["offer"]) == 2
         if r["band"] == "far":
             assert 5 <= r["vacation_days"] <= 8
         if r["band"] == "near":
@@ -414,7 +419,9 @@ def test_a_lead_is_looked_up_reported_once_and_shown_with_its_flights(conn):
     assert [(h["origin"], h["dest"]) for h in halves] == [("BSL", "ZAG"), ("ZAG", "BSL")]
     assert sum(h["price_eur"] for h in halves) == 43 and len({h["booking_url"] for h in halves}) == 1 and halves[0]["duration_min"] == 90
     assert "return=2027-01-25" in halves[0]["booking_url"]
-    assert len(telegram.messages) == 1 and "World deal: " in telegram.messages[0]["text"] and "kiwi.com/deep" in telegram.messages[0]["text"]
+    assert len(telegram.messages) == 1 and "<b>WORLD</b>" in telegram.messages[0]["text"]
+    ((book,), (app,)) = telegram.messages[0]["reply_markup"]["inline_keyboard"]
+    assert book["text"] == "Book trip" and "kiwi.com/deep" in book["url"] and app["url"].startswith("https://app.example/trip?watch=")
     quiet = FakeTelegram()
     runner(conn, telegram=quiet, transport=KiwiWorld(), only=["kiwi"], now=NOW + timedelta(hours=2)).run()
     assert quiet.messages == []
@@ -497,3 +504,85 @@ def test_the_database_uses_the_same_prior_as_the_engine(conn):
         db.upsert_fares(conn, [fare(f"BSL-{dest}", "2027-02-05", round(half, 2))], NOW)
     stats = db.deal_stats(conn, ["BSL"], prior, NOW)
     assert {cc: round(s.median, 3) for (cc, _, _), s in stats.leg_country.items()} == {"ES": 1.0, "AE": 1.0, "US": 1.0}
+
+
+# --- Tunisia: usual and lowest prices ----------------------------------------------------------------
+
+
+def stored_month(conn, now=NOW):
+    """Out 40 to 60 euros, back 50: every stored trip costs 90 to 110."""
+    outs = [fare("BSL-NBE", f"2027-01-{d:02d}", 40 + d, "day", "google") for d in range(1, 21)]
+    db.upsert_fares(conn, outs + [fare("NBE-BSL", f"2027-01-{d:02d}", 50, "day", "google") for d in range(1, 26)], now)
+
+
+def tunisia_stats(conn, now=NOW):
+    return db.deal_stats(conn, ["BSL"], Prior(), now)
+
+
+def test_tunisia_medians_come_from_stored_trips(conn):
+    stored_month(conn)
+    assert tunisia_stats(conn).tunisia_route == {}
+    runner(conn).run("recompute")
+    stats = tunisia_stats(conn)
+    sample = stats.tunisia_route["BSL", "NBE", 1]
+    stored = sorted(float(r["total_eur"]) for r in conn.execute("SELECT total_eur FROM trip_cache WHERE watch_id = 1"))
+    assert 90 <= sample.median <= 110 and sample.median == pytest.approx(median(stored), abs=0.01) and sample.count >= len(stored)
+    assert {m: s.count for m, s in stats.tunisia_month.items()} == dict.fromkeys((12, 1, 2), sample.count)  # a month around, over the year's end
+    runner(conn, now=NOW + timedelta(hours=1)).run("recompute")  # what is stored is rated with it
+    row = conn.execute("SELECT DISTINCT expected_eur::float8 AS e FROM trip_cache WHERE dest_in = 'NBE'").fetchall()
+    assert [r["e"] for r in row] == [pytest.approx(sample.median, abs=0.01)]
+    assert one(conn, "SELECT count(*) FROM trip_cache WHERE deal_label = 'mistake'") == 0
+
+
+def test_sweep_prices_are_no_stored_trips(conn):
+    stored_month(conn)
+    runner(conn).run("recompute")
+    before = tunisia_stats(conn).tunisia_route["BSL", "NBE", 1]
+    conn.execute("UPDATE trip_cache SET kind = 'offer', offer = '[]' WHERE total_eur > 100")
+    assert tunisia_stats(conn).tunisia_route["BSL", "NBE", 1].count < before.count
+
+
+def test_lowest_tunisia_prices_are_those_stored_until_yesterday(conn):
+    stored_month(conn)
+    assert tunisia_stats(conn, NOW + timedelta(hours=23)).lowest_leg == {}
+    tomorrow = NOW + timedelta(days=1)
+    key = ("BSL", "NBE", 1)
+    assert (tunisia_stats(conn, tomorrow).lowest_leg[key], tunisia_stats(conn, tomorrow).lowest_leg["NBE", "BSL", 1]) == (41, 50)
+    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-01", 9, "day", "google"), fare("BSL-BCN", "2027-01-01", 5, "day", "google")], tomorrow)
+    stats = tunisia_stats(conn, tomorrow)
+    assert stats.lowest_leg[key] == 41 and ("BSL", "BCN", 1) not in stats.lowest_leg  # today's find does not compare with itself
+    conn.execute("UPDATE fares SET active = false")
+    assert tunisia_stats(conn, tomorrow + timedelta(days=1)).lowest_leg[key] == 9  # gone, but it was stored
+
+
+def test_lowest_tickets_to_tunisia(conn):
+    halves = [fare("BSL-NBE", "2027-01-05", 40, "a", "kiwi", bundle="b"), fare("NBE-BSL", "2027-01-09", 40, "a", "kiwi", bundle="b")]
+    db.upsert_fares(conn, halves, NOW)
+    stats = tunisia_stats(conn, NOW + timedelta(days=2))
+    assert stats.lowest_ticket == {("BSL", "NBE", 1): 80} and stats.lowest_leg == {}
+    offer = zag_offer(70).model_copy(update={"dest": "NBE"})
+    db.save_offers(conn, "kiwi:sweep:near:0:x", [offer], NOW)
+    assert tunisia_stats(conn, NOW + timedelta(days=2)).lowest_ticket["BSL", "NBE", 1] == 70
+
+
+def test_a_real_tunisian_mistake_fare_is_reported_once(conn):
+    conn.execute("UPDATE watches SET alert_below_eur = NULL WHERE mode = 'tunisia'")
+    stored_month(conn)
+    runner(conn).run("recompute")
+    later = NOW + timedelta(days=2)
+    stored_month(conn, later)
+    cheap = [fare("BSL-NBE", "2027-01-14", 10, "day", "google"), fare("NBE-BSL", "2027-01-17", 12, "day", "google")]
+    db.upsert_fares(conn, cheap, later)
+    telegram = FakeTelegram()
+    runner(conn, now=later, telegram=telegram).run("recompute")
+    assert "<b>MISTAKE FARE</b>" in telegram.messages[0]["text"] and "Total <b>22 €</b>" in telegram.messages[0]["text"]
+    runner(conn, now=later + timedelta(minutes=5), telegram=telegram).run("recompute")
+    assert sum("Total <b>22 €</b>" in m["text"] for m in telegram.messages) == 1
+
+
+def test_a_missing_flight_number_comes_from_another_source_of_the_same_flight(conn):
+    known = fare("BSL-TUN", "2027-01-05", 50, "@1000", "google", carrier="TU", flight_no="TU713")
+    db.upsert_fares(conn, [known, fare("BSL-TUN", "2027-01-05", 45, "@1000", "tunisair", carrier="TU")], NOW)
+    db.merge_fares(conn, NOW)
+    ids = [r["id"] for r in conn.execute("SELECT id FROM fares")]
+    assert {f["flight_no"] for f in db.fares_by_id(conn, ids).values()} == {"TU713"}

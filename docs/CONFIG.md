@@ -46,7 +46,7 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `deal_min_saving_eur`, `deal_min_score` | 25, 20 | No message below (€ saved, score in %) |
 | `deal_pct`, `mistake_pct` | 40, 60 | % below usual for the labels |
 | `deal_penalties` | vacation_day 10, slow_hour 8, slow_factor 1.6, overnight_layover 20, self_transfer 25, night_departure 15 | € added before comparing |
-| `deal_prior` | see DECISIONS 60 | Expected return price by distance |
+| `deal_prior` | see DECISIONS 60 | Expected return price by distance. Not used for Tunisia (DECISIONS 69) |
 | `deal_full_fares`, `deal_full_days` | 15, 7 | Stored data that replaces the prior |
 | `world_sweeps_per_run`, `world_details_per_run`, `world_sweep_hours` | 8, 6, 22 | World requests |
 | `source_fail_alert_runs` | 3 | Message when a source fails this often in a row |

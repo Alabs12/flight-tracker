@@ -32,7 +32,7 @@ from .sources.ryanair import RyanairSource
 from .sources.tunisair import TunisairSource
 from .sources.volotea import VoloteaSource
 from .sources.wizz import WizzSource
-from .telegram import Telegram, TelegramError, format_pick
+from .telegram import Telegram, TelegramError, format_pick, pick_buttons
 from .trips import EngineContext, Trip, build_trips, rate_trips
 from .world import BUNDLE_SLACK, build_world
 
@@ -655,7 +655,7 @@ class Runner:
         assert self.telegram is not None
         fares = db.fares_by_id(self.conn, (x.id for x in (*pick.trip.out.legs, *pick.trip.ret.legs)))
         try:
-            self.telegram.send(chat, format_pick(pick, fares, self.airports, self.env.web_url))
+            self.telegram.send(chat, format_pick(pick, fares, self.airports), pick_buttons(pick, fares, self.env.web_url))
         except TelegramError as exc:
             self.result.notes.append(f"telegram: {exc}")
             log.error("telegram failed: %s", exc)

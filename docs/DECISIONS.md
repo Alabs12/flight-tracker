@@ -124,7 +124,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
     `city_offers`) and **details** (`returnItineraries` for the best finds: all flights). A ticket is stored as two fares sharing `bundle`, each with
     half the price; they never mix with one-way legs and never merge with the one-way price of a flight. Existing one-way fares are
     combined as well where they fit a band.
-60. **Usually ~X €** = (1 − w) × prior + w × stored median. *Prior* for a return trip, by great-circle distance:
+60. **Usually ~X €** (Tunisia: see 69) = (1 − w) × prior + w × stored median. *Prior* for a return trip, by great-circle distance:
 
     | Band | Formula | Example |
     |---|---|---|
@@ -149,7 +149,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 64. **One message per run and person** (if there is anything new): Tunisia (price + 10 € per vacation day ≤ "Alert below") → possible mistake fare
     → best World → best Weekend, by score. Not for saving less than 25 €, a score below 20 %, or sweep prices without flights.
     Trips to the airports of a Tunisia watch only count there or as mistake fares. *Similar* = same destination, overlapping dates, within 10 €:
-    one message, all of them remembered. The link is the booking page if one page books everything, else the trip in the app.
+    one message, all of them remembered. Layout and links: see 70.
     The old alert kinds (under max, all-time low, big drop, summary) are gone.
 65. **Sweeps** ask every week of the next 12 months per band, daily, 8 per run at most (about 160 a day); a one-month window returned only its first
     and last days for long-haul. Near asks for "anywhere" (Kiwi answers with its 85 most interesting cities); mid and far ask for 50 and
@@ -166,3 +166,20 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
     do not move the schedule, a regular run replaces open ones, and `--once` does none. A blocked source (403) is not retried. Only
     the laptop worker does this; GitHub runs every hour anyway. Looks at a lock are not in the Neon estimate: at most 6 per interval and source,
     while another run keeps the database awake most of that time. A retry that fails counts for the "failed 3 runs in a row" message.
+
+## Tunisia prices and message layout (2026-12-01)
+
+69. **Usually in Tunisia** never uses the distance prior or its country factor (they said ~370 € for BSL→NBE, while our trips cost 80 to 150 €). It is the
+    median of the trips stored by the last run (`trip_cache`, all watches, each trip once, sweep prices without flights left out): same origin
+    and destination airport and calendar month of departure, else any airports of Tunisia within one month. Each needs 5 trips. With fewer there is
+    no "usually" and no label. A trip that lands in Tunisia counts, in every watch, World included. The return airports may differ (open-jaw).
+    *Possible mistake fare* needs the 60 % and a price at least 30 % below the lowest one stored **until 24 hours ago** for the route and month: today's
+    find must not be compared with itself. Trips have no history, legs do: the lowest price is the sum of the cheapest way out and the cheapest way
+    back in their months (`fare_history`, also fares that are gone), or the cheapest return ticket or sweep price. It is what a trip could have
+    cost, so rather too low than too high. Nothing stored before: no mistake fare. The label ends after a day, then the price is part of the record.
+    Every run recomputes all trips, `recompute` does it without requests. What was sent stays remembered.
+70. **Message:** flag, category, % below usual · cities, nights, vacation days · OUTBOUND and RETURN (date, airports with times, stops, airline with number,
+    price) · total and usually · at most 2 other dates · self-transfer line. 14 lines at most, no other emojis. An unknown time or airline reads "time on
+    booking page", the price stays. "~" = estimated arrival, "(+1)" = next day. A return ticket has no price per direction (59), so its blocks say "price in
+    the total". Buttons: one per ticket, two parts of a self-transfer are numbered, "Open in app" needs `WEB_URL`. If Telegram refuses a link, the message goes
+    out without buttons. A flight number the cheapest source does not tell comes from another source of the same flight.
