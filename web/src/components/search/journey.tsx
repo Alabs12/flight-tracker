@@ -34,7 +34,7 @@ export function JourneyRow({ journey: j, word, otherAirport }: { journey: Journe
       <div className="flex items-center gap-2 min-[720px]:gap-4">
         <span className="flex flex-none">{(j.carriers.length ? j.carriers.slice(0, 2) : [""]).map((c) => <AirlineBadge key={c} code={c} />)}</span>
         <Point time={j.dep.time} code={j.dep.code} notBefore={j.dep.notBefore} />
-        <div className="min-w-0 flex-1 text-center" aria-label={[duration(j.minutes, j.estimated), stopsText(j.stops)].filter(Boolean).join(", ")}>
+        <div className="min-w-0 flex-1 text-center" aria-label={j.unknown ? "Flights and stops on Kiwi.com" : [duration(j.minutes, j.estimated), stopsText(j.stops)].filter(Boolean).join(", ")}>
           <p className="truncate text-[0.8125rem] text-muted">{duration(j.minutes, j.estimated) || " "}</p>
           <div className="relative my-1 flex h-2 items-center" aria-hidden>
             <span className="h-px w-full bg-[#4a5872]" />
@@ -42,7 +42,7 @@ export function JourneyRow({ journey: j, word, otherAirport }: { journey: Journe
               {j.stops.map((s, i) => <span key={i} data-stop={s.code} className={`size-2 rounded-full ring-2 ring-surface ${s.transfer ? "border-2 border-ink bg-surface" : "bg-ink"}`} />)}
             </span>
           </div>
-          <p className={`truncate text-[0.8125rem] ${j.stops.length ? "text-ink" : "text-muted"}`}>{stopsText(j.stops)}</p>
+          <p className={`truncate text-[0.8125rem] ${j.stops.length ? "text-ink" : "text-muted"}`}>{j.unknown ? "flights on Kiwi.com" : stopsText(j.stops)}</p>
         </div>
         <Point time={j.arr.time} code={j.arr.code} estimated={j.arr.estimated} plus={j.arr.plusDays} right />
       </div>

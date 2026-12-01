@@ -85,19 +85,20 @@ export async function saveWatch(id: number | null, input: unknown): Promise<{ ok
   if (!parsed.success) return { ok: false, message: parsed.error.issues[0]?.message ?? "Please check the form." };
   const w = parsed.data;
   const s = sql();
-  const codes = [...new Set([...w.origins, ...(w.dests ?? []), ...w.interesting_dests])];
+  const codes = [...new Set([...w.origins, ...(w.dests ?? []), ...w.interesting_dests, ...w.far_origins])];
   const known = new Set((await s`SELECT iata FROM airports WHERE iata = ANY(${codes})`).map((r) => r.iata));
   const unknown = codes.filter((c) => !known.has(c));
   if (unknown.length) return { ok: false, message: `Unknown airport: ${unknown.join(", ")}` };
   const origins = new Set((await s`SELECT iata FROM origin_settings`).map((r) => r.iata));
-  const noTimes = w.origins.filter((o) => !origins.has(o));
+  const noTimes = [...w.origins, ...w.far_origins].filter((o) => !origins.has(o));
   if (noTimes.length) return { ok: false, message: `Not an origin: ${noTimes.join(", ")}. Add it under Settings first.` };
 
   const row = {
     name: w.name, mode: w.mode, origins: w.origins, dests: w.dests, date_from: w.date_from, date_to: w.date_to,
     nights_min: w.nights_min, nights_max: w.nights_max, patterns: s.json(w.patterns as unknown as postgres.JSONValue), max_vacation_days: w.max_vacation_days,
     max_price_eur: w.max_price_eur, max_price_by_origin: s.json(w.max_price_by_origin), max_stops: w.max_stops,
-    max_stopover_hours: w.max_stopover_hours, interesting_dests: w.interesting_dests, alerts_enabled: w.alerts_enabled, active: w.active,
+    max_stopover_hours: w.max_stopover_hours, interesting_dests: w.interesting_dests, bands: s.json(w.bands as unknown as postgres.JSONValue), far_origins: w.mode === "world" ? w.far_origins : [],
+    alert_below_eur: w.alert_below_eur, alerts_enabled: w.alerts_enabled, active: w.active,
   };
   if (id === null) {
     const [created] = await s`INSERT INTO watches ${s({ owner: user.id, ...row })} RETURNING id`;

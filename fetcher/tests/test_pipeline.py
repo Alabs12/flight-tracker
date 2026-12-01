@@ -13,6 +13,7 @@ from helpers import fare
 
 from flight_tracker import cleanup, db
 from flight_tracker.config import Env
+from flight_tracker.deals import Prior, Sample
 from flight_tracker.http import SourceBlocked, SourceError
 from flight_tracker.replay import ReplayTransport
 from flight_tracker.runner import Runner
@@ -478,8 +479,21 @@ def test_usual_prices_come_from_the_database(conn):
     db.snapshot_medians(conn, NOW)
     db.snapshot_offers(conn, NOW)
     db.snapshot_offers(conn, NOW + timedelta(days=1))
-    stats = db.deal_stats(conn, ["BSL"], NOW)
-    assert (stats.leg_country["ES", 2, "out"].median, stats.leg_country["ES", 2, "out"].count) == (30.5, 20)
-    assert (stats.leg_country["ES", 2, "back"].median, stats.leg_route["BSL", "BCN", 2].count) == (50, 1)
-    assert (stats.trip_country["HR", 1].median, stats.trip_route["ZAG", 1].count) == (80, 2)
+    prior = Prior(base=(50, 50, 50), per_km=(0, 0, 0))
+    stats = db.deal_stats(conn, ["BSL"], prior, NOW)
+    assert stats.leg_country["ES", 2, "out"] == Sample(30.5 / 25, 20)  # half of 50 per direction
+    assert (stats.leg_country["ES", 2, "back"].median, stats.leg_route["BSL", "BCN", 2].count) == (2.0, 1)
+    assert (stats.trip_country["HR", 1].median, stats.trip_route["ZAG", 1]) == (1.6, Sample(80, 2))
     assert len(db.calibration_points(conn, ["BSL"])) == 1
+
+
+def test_the_database_uses_the_same_prior_as_the_engine(conn):
+    """One-way fares at exactly half the prior have factor 1, near and far."""
+    from flight_tracker.geo import distance_km
+
+    prior, airports = Prior(), db.load_airports(conn)
+    for dest in ("BCN", "DXB", "JFK"):
+        half = prior.price(distance_km(airports["BSL"], airports[dest])) / 2
+        db.upsert_fares(conn, [fare(f"BSL-{dest}", "2027-02-05", round(half, 2))], NOW)
+    stats = db.deal_stats(conn, ["BSL"], prior, NOW)
+    assert {cc: round(s.median, 3) for (cc, _, _), s in stats.leg_country.items()} == {"ES": 1.0, "AE": 1.0, "US": 1.0}

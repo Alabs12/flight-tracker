@@ -86,27 +86,35 @@ def test_exact_route_takes_over_with_seven_days():
 
 
 def test_both_directions_count_and_the_thinner_one_decides():
-    stats = Stats(leg_country={("ES", 2, "out"): Sample(60, 300), ("ES", 2, "back"): Sample(40, 3)})
+    stats = Stats(leg_country={("ES", 2, "out"): Sample(0.6, 300), ("ES", 2, "back"): Sample(0.4, 3)})
     expected, weight = engine(stats).expected(trip(50))
     assert weight == pytest.approx(0.2)
-    assert expected == pytest.approx(0.8 * Prior().price(KM["BSL", "BCN"]) + 0.2 * 100)
+    assert expected == pytest.approx(Prior().price(KM["BSL", "BCN"]) * (0.8 + 0.2 * 0.5))
 
 
 def test_the_month_matters():
-    stats = Stats(leg_country={("ES", m, d): Sample(price, 99) for m, price in ((2, 30), (8, 150)) for d in ("out", "back")})
-    assert engine(stats).expected(trip(50))[0] == 60
-    assert engine(stats).expected(trip(50, out="2027-08-06", back="2027-08-08"))[0] == 300
+    stats = Stats(leg_country={("ES", m, d): Sample(price, 99) for m, price in ((2, 0.5), (8, 2.0)) for d in ("out", "back")})
+    usual = Prior().price(KM["BSL", "BCN"])
+    assert engine(stats).expected(trip(50))[0] == pytest.approx(usual / 2)
+    assert engine(stats).expected(trip(50, out="2027-08-06", back="2027-08-08"))[0] == pytest.approx(usual * 2)
 
 
 def test_return_tickets_compare_with_return_prices_and_legs_with_legs():
     stats = Stats(
-        trip_country={("TH", 3): Sample(900, 40)}, trip_route={("BKK", 3): Sample(850, 9)},
-        leg_country={("TH", 3, "out"): Sample(50, 99), ("TH", 3, "back"): Sample(50, 99)},
+        trip_country={("TH", 3): Sample(0.9, 40)}, trip_route={("BKK", 3): Sample(850, 9)},
+        leg_country={("TH", 3, "out"): Sample(0.1, 99), ("TH", 3, "back"): Sample(0.1, 99)},
     )  # fmt: skip
     far = trip(500, "BKK", "2027-03-06", "2027-03-14", kind="bundle")
     assert engine(stats).expected(far) == (850, 1.0)
-    assert engine(stats).expected(replace(far, kind="legs")) == (100, 1.0)
-    assert engine(Stats(trip_country=stats.trip_country)).expected(far) == (900, 1.0)
+    usual = Prior().price(KM["BSL", "BKK"])
+    assert engine(stats).expected(replace(far, kind="legs")) == pytest.approx((usual * 0.1, 1.0))
+    assert engine(Stats(trip_country=stats.trip_country)).expected(far) == pytest.approx((usual * 0.9, 1.0))
+
+
+def test_a_far_corner_of_the_country_does_not_make_the_near_one_look_cheap():
+    """Both cost what their distance costs: factor 1 for Spain, so Barcelona is expected at Barcelona's price."""
+    stats = Stats(trip_country={("ES", 2): Sample(1.0, 99)})
+    assert engine(stats).expected(trip(50, kind="bundle"))[0] == pytest.approx(Prior().price(KM["BSL", "BCN"]))
 
 
 # --- deal %, labels ----------------------------------------------------------------------------------
@@ -114,7 +122,7 @@ def test_return_tickets_compare_with_return_prices_and_legs_with_legs():
 
 def flat(price: float, count: int = 99, **kw) -> Engine:
     """Everything usually costs `price`."""
-    half = Sample(price / 2, count)
+    half = Sample(price / Prior().price(KM["BSL", "BCN"]), count)
     return engine(Stats(leg_country={("ES", 2, "out"): half, ("ES", 2, "back"): half}), **kw)
 
 

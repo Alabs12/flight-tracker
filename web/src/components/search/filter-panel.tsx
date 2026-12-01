@@ -5,7 +5,7 @@ import { DAY_MINUTES, type Filters, type TimeRange } from "@/lib/filters";
 import { airline, count, euroShort, minuteClock } from "@/lib/format";
 import type { Facets, Option } from "@/lib/search";
 import { RangeSlider, Slider } from "../ui";
-import { toggle, type Set } from "./common";
+import { toggle, type SearchData, type Set } from "./common";
 
 const STOPS = ["Direct", "1 stop", "2+ stops"];
 const SHORT_LIST = 7;
@@ -56,18 +56,19 @@ function Times({ title, value, onChange }: { title: string; value: TimeRange | n
   );
 }
 
-export function PriceGroup({ f, limit, ceiling, set }: { f: Filters; limit: number; ceiling: number; set: Set }) {
+export function PriceGroup({ f, limit: own, ceiling, set }: { f: Filters; limit: number | null; ceiling: number; set: Set }) {
+  const limit = own ?? ceiling; // World: no limit
   const max = Math.max(ceiling, limit);
   const shown = f.maxPrice ?? limit;
   return (
     <div className="flex items-center gap-3">
       <div className="min-w-0 flex-1"><Slider label="Max price" value={Math.min(shown, max)} min={10} max={max} step={5} text={euroShort(shown)} onChange={(v) => set({ maxPrice: v })} /></div>
-      <PriceInput key={f.maxPrice ?? "limit"} value={f.maxPrice} limit={limit} set={set} />
+      <PriceInput key={f.maxPrice ?? "limit"} value={f.maxPrice} limit={own} set={set} />
     </div>
   );
 }
 
-function PriceInput({ value, limit, set }: { value: number | null; limit: number; set: Set }) {
+function PriceInput({ value, limit, set }: { value: number | null; limit: number | null; set: Set }) {
   const [text, setText] = useState(value === null ? "" : String(value));
   const apply = () => {
     const n = Number(text.replace(",", "."));
@@ -75,15 +76,16 @@ function PriceInput({ value, limit, set }: { value: number | null; limit: number
   };
   return (
     <span className="flex items-center gap-1.5 text-muted">
-      <input className="input !min-h-10 !w-20 text-right" inputMode="decimal" aria-label="Max price in euros" value={text} placeholder={String(limit)} onChange={(e) => setText(e.target.value)} onBlur={apply} onKeyDown={(e) => e.key === "Enter" && apply()} />
+      <input className="input !min-h-10 !w-20 text-right" inputMode="decimal" aria-label="Max price in euros" value={text} placeholder={limit === null ? "any" : String(limit)} onChange={(e) => setText(e.target.value)} onBlur={apply} onKeyDown={(e) => e.key === "Enter" && apply()} />
       €
     </span>
   );
 }
 
 /** Left column on wide screens, bottom sheet on the phone. */
-export function FilterPanel({ f, facets, mode, limit, ceiling, countryName, set }: { f: Filters; facets: Facets; mode: "tunisia" | "explore"; limit: number; ceiling: number; countryName: (cc: string) => string; set: Set }) {
+export function FilterPanel({ f, facets, mode, limit, ceiling, countryName, set }: { f: Filters; facets: Facets; mode: SearchData["mode"]; limit: number | null; ceiling: number; countryName: (cc: string) => string; set: Set }) {
   const vacation = [...new Set([...facets.vacation.map((o) => o.key), ...(f.maxVacation === null ? [] : [f.maxVacation])])].sort((a, b) => a - b);
+  const days = vacation.length > 8 ? vacation.filter((v) => Number.isInteger(v) || v === f.maxVacation) : vacation; // World: a chip per whole day is enough
   return (
     <div>
       <Group title="Stops">
@@ -91,14 +93,14 @@ export function FilterPanel({ f, facets, mode, limit, ceiling, countryName, set 
           <CheckRow key={label} label={label} option={facets.stops.find((o) => o.key === i)} checked={f.stops.includes(i)} onChange={() => set({ stops: toggle(f.stops, i).sort() })} />
         ))}
       </Group>
-      <Group title="Max price" value={f.maxPrice === null ? "watch limit" : `up to ${euroShort(f.maxPrice)}`}>
+      <Group title="Max price" value={f.maxPrice === null ? (limit === null ? "no limit" : "watch limit") : `up to ${euroShort(f.maxPrice)}`}>
         <PriceGroup f={f} limit={limit} ceiling={ceiling} set={set} />
       </Group>
       <Times title="Departure time" value={f.departure} onChange={(departure) => set({ departure })} />
       <Times title="Return time" value={f.return} onChange={(v) => set({ return: v })} />
       <Group title="Vacation days">
         <div className="flex flex-wrap gap-2 pt-1">
-          {[null, ...vacation].map((v) => (
+          {[null, ...days].map((v) => (
             <button key={String(v)} type="button" className="chip !min-h-10 !px-3" aria-pressed={f.maxVacation === v} aria-label={v === null ? "Any vacation days" : `At most ${v} vacation days`} onClick={() => set({ maxVacation: f.maxVacation === v ? null : v })}>
               {v === null ? "Any" : v === 0 ? "0" : `≤ ${v}`}
             </button>
@@ -108,7 +110,7 @@ export function FilterPanel({ f, facets, mode, limit, ceiling, countryName, set 
       <Group title="Airlines">
         {facets.airlines.length || f.airlines.length ? <Checks options={facets.airlines} chosen={f.airlines} name={airline} onChange={(airlines) => set({ airlines })} /> : <p className="text-sm text-muted">None in these results.</p>}
       </Group>
-      {mode === "explore" && (
+      {mode !== "tunisia" && (
         <Group title="Country">
           {facets.countries.length || f.countries.length ? <Checks options={facets.countries} chosen={f.countries} name={countryName} onChange={(countries) => set({ countries })} /> : <p className="text-sm text-muted">None in these results.</p>}
         </Group>

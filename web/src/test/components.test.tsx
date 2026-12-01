@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const address = vi.hoisted(() => ({ params: new URLSearchParams() }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/explore", useSearchParams: () => address.params, useRouter: () => ({ replace: () => {}, push: () => {} }) }));
-vi.mock("@/lib/actions", () => ({ logout: () => {}, refreshNow: async () => ({ ok: true, message: "Started." }) }));
+vi.mock("@/lib/actions", () => ({ saveWatch: async () => ({ ok: true, message: "Saved." }), deleteWatch: async () => {}, logout: () => {}, refreshNow: async () => ({ ok: true, message: "Started." }) }));
 
 import { Nav } from "@/components/nav";
 import { PriceChart } from "@/components/price-chart";
@@ -13,10 +13,16 @@ import { DealButton, TripCard } from "@/components/search/trip-card";
 import { Heatmap } from "@/components/search/heatmap";
 import { PricePill } from "@/components/search/price-pill";
 import { PriceStrip } from "@/components/search/price-strip";
-import { SearchView } from "@/components/search/search-view";
+import { DestinationGrid } from "@/components/search/destination-grid";
+import { SearchView, TripLengthSwitch } from "@/components/search/search-view";
+import { JourneyRow } from "@/components/search/journey";
+import { WatchEditor } from "@/components/watch-editor";
+import { newWatch } from "@/lib/watch-schema";
+import { destinations } from "@/lib/search";
+import { parseFilters } from "@/lib/filters";
 import { RangeSlider, Sheet } from "@/components/ui";
 import type { SearchData } from "@/lib/load-search";
-import { buildRows, type SearchFare, type SearchTrip } from "@/lib/search";
+import { buildJourney, buildRows, type SearchFare, type SearchTrip } from "@/lib/search";
 import type { Cluster } from "@/lib/trip-map";
 
 afterEach(cleanup);
@@ -24,7 +30,7 @@ const flat = (text: string | null) => (text ?? "").replaceAll(" ", " ");
 
 describe("price pill", () => {
   const cluster = (under: boolean, n = 1): Cluster => ({
-    id: "STN", at: [0, 51], price: 64.4, under,
+    id: "STN", at: [0, 51], price: 64.4, under, pct: null,
     places: Array.from({ length: n }, (_, i) => ({ code: `P${i}`, city: `City ${i}`, at: [0, 51], price: 64.4 + i, under, n: 3 })),
   });
   it("shows whole euros, green under the limit, grey otherwise", () => {
@@ -57,11 +63,11 @@ describe("price pill", () => {
 const fare = (over: Partial<SearchFare>): SearchFare => ({
   id: 1, origin: "FKB", dest: "STN", dep_date: "2027-02-05", dep_time: "19:00:00", dep_not_before: null, arr_date: "2027-02-05", arr_time: "19:35:00", arr_estimated: false,
   carrier: "FR", flight_no: "FR8093", stops: 0, via: [], separate_tickets: false, price: 21.99, bag_label: "personal item only", source: "ryanair",
-  sources: [{ source: "ryanair", price: 21.99 }], booking_url: "https://example.org/out", last_seen: 0, minutes: 95, minutes_estimated: false, ...over,
+  bundle: false, duration_min: null, sources: [{ source: "ryanair", price: 21.99 }], booking_url: "https://example.org/out", last_seen: 0, minutes: 95, minutes_estimated: false, ...over,
 });
 const trip = (over: Partial<SearchTrip> = {}): SearchTrip => ({
   trip_key: "k", vacation_days: 0.5, vacation_estimated: false, origin: "FKB", dest_in: "STN", dest_out: "STN", return_to: "FKB", out_date: "2027-02-05", ret_date: "2027-02-07",
-  nights: 2, pattern: "Fri→Sun", total: 1234.4, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: [1], ret_ids: [2], warnings: [], ...over,
+  nights: 2, pattern: "Fri→Sun", total: 1234.4, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: [1], ret_ids: [2], warnings: [], kind: "legs", band: "", offer: null, expected: null, deal_pct: null, deal_score: null, deal_label: "", ...over,
 });
 const back = fare({ id: 2, origin: "STN", dest: "FKB", dep_date: "2027-02-07", dep_time: "22:40:00", arr_date: "2027-02-08", arr_time: "01:15:00", price: 19.99, booking_url: "https://example.org/back" });
 const AIRPORTS: SearchData["airports"] = {
@@ -231,8 +237,8 @@ describe("search page", () => {
     open("tunisia");
     expect(cards()).toEqual(["FKB to London, 42 €", "FKB to Barcelona, 60 €"]);
     const tabs = screen.getByRole("group", { name: "Sort by" }).querySelectorAll("button");
-    expect([...tabs].map((t) => flat(t.textContent))).toEqual(["Cheapest42 €3 h 10 min", "Best42 €3 h 10 min", "Fastest60 €1 h 20 min"]);
-    fireEvent.click(tabs[2]);
+    expect([...tabs].map((t) => flat(t.textContent))).toEqual(["Best deal42 €", "Cheapest42 €3 h 10 min", "Best42 €3 h 10 min", "Fastest60 €1 h 20 min"]);
+    fireEvent.click(tabs[3]);
     expect(cards()[0]).toBe("FKB to Barcelona, 60 €");
   });
   it("filters at once: airline, price, then clear", () => {
@@ -265,5 +271,80 @@ describe("search page", () => {
     expect(screen.getByText("No trips match")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Show any price" }));
     expect(cards()).toHaveLength(3);
+  });
+});
+
+describe("deals", () => {
+  const good = { expected: 896, deal_pct: 45.3, deal_score: 40, deal_label: "deal" as const };
+  it("shows the percentage, the usual price and the label on a card", () => {
+    const { container } = card(trip({ total: 490, max_allowed: 10_000, ...good }));
+    const text = flat(container.textContent);
+    expect(text).toContain("−45 % usually ~900 €");
+    expect([...container.querySelectorAll(".tag")].map((x) => x.textContent)).toContain("deal");
+    expect(text).not.toContain("under max"); // World has no limit
+    cleanup();
+    expect(flat(card(trip({ total: 900, ...good, deal_pct: -12, deal_label: "" })).container.textContent)).toContain("usually ~900 €");
+    cleanup();
+    expect(flat(card(trip({ ...good, deal_label: "mistake" })).container.textContent)).toContain("possible mistake fare");
+    cleanup();
+    expect(flat(card(trip()).container.textContent)).not.toContain("usually"); // before the first run with the engine
+  });
+  it("shows a return ticket as one booking without half prices", () => {
+    const { container } = card(trip({ total: 41.98, kind: "bundle" }), { 1: [], 2: [] }, [fare({ bundle: true, booking_url: "https://kiwi" }), { ...back, bundle: true, booking_url: "https://kiwi" }]);
+    expect(screen.getByRole("link", { name: "View deal" }).getAttribute("href")).toBe("https://kiwi");
+    fireEvent.click(screen.getByRole("button", { name: "Details and price history" }));
+    const text = flat(container.textContent);
+    expect(text).toContain("return ticket");
+    expect(text).not.toContain("21,99 €");
+    expect(screen.queryByRole("link", { name: /^Book/ })).toBeNull();
+  });
+  it("shows a sweep price honestly: date and departure, no invented stops", () => {
+    const offer = fare({ id: -1, offer: true, bundle: true, carrier: "", flight_no: "", arr_time: null, arr_date: null, minutes: null });
+    const { container } = render(<JourneyRow journey={buildJourney([offer])} word="Out" />);
+    expect(container.textContent).toContain("flights on Kiwi.com");
+    expect(container.textContent).not.toContain("Direct");
+    cleanup();
+    card(trip({ kind: "offer", stops: -1, out_ids: [-1], ret_ids: [-2] }), {}, [offer, { ...offer, id: -2, origin: "STN", dest: "FKB" }]);
+    fireEvent.click(screen.getByRole("button", { name: "Details and price history" }));
+    expect(screen.getByText("Starts when the flights are known.")).toBeTruthy();
+  });
+  it("puts deal and usual price on the grid", () => {
+    const rows = buildRows([trip({ total: 490, max_allowed: 10_000, ...good, kind: "offer", stops: -1 })], { 1: fare({}), 2: back });
+    render(<DestinationGrid places={destinations(rows, parseFilters({ trip: "world" }), () => "GB")} airports={AIRPORTS} limit={5} onSelect={() => {}} onMore={() => {}} />);
+    const text = flat(screen.getByRole("button").textContent);
+    for (const part of ["490 €", "−45 %", "usually ~900 €", "deal"]) expect(text).toContain(part);
+    expect(text).not.toContain("Direct");
+  });
+  it("puts the deal on map pills", () => {
+    const place = { code: "BKK", city: "Bangkok", at: [100, 13] as [number, number], price: 490, under: true, n: 3, pct: 45.3 };
+    render(<PricePill cluster={{ id: "BKK", at: place.at, price: 490, under: true, pct: 45.3, places: [place] }} selected={false} onClick={() => {}} />);
+    expect(flat(screen.getByRole("button").textContent)).toBe("490 €−45 %");
+    expect(flat(screen.getByRole("button").getAttribute("aria-label"))).toContain("−45 % below usual");
+  });
+  it("switches between Weekend and World", () => {
+    const go = vi.fn();
+    render(<TripLengthSwitch value="weekend" onChange={go} />);
+    fireEvent.click(screen.getByRole("button", { name: "Weekend" }));
+    fireEvent.click(screen.getByRole("button", { name: "World" }));
+    expect(go.mock.calls).toEqual([["world"]]);
+  });
+});
+
+describe("world watch editor", () => {
+  const origins = [["BSL", "core"], ["SXB", "core"], ["FKB", "core"], ["ZRH", "only_if_cheap"], ["FRA", "only_if_cheap"]].map(([iata, origin_group]) => ({ iata, city: iata, origin_group }));
+  it("has vacation-day and night ranges per band, no dates, long-haul origins off", () => {
+    render(<WatchEditor id={3} initial={newWatch("world")} origins={origins} />);
+    const bands = screen.getAllByRole("group", { name: /^Band/ });
+    expect(bands.map((b) => b.querySelector(".row")!.textContent)).toEqual(["0 to 2500 km2 to 4 nights", "2500 to 6000 km4 to 9 nights", "Over 6000 km7 to 14 nights"]);
+    const far = [...bands[2].querySelectorAll("input.input")].map((i) => (i as HTMLInputElement).value);
+    expect(far).toEqual(["5", "8", "", "", "2"]);
+    for (const label of ["Earliest departure", "Latest departure", "Day patterns"]) expect(screen.queryByText(label)).toBeNull();
+    for (const code of ["ZRH ZRH", "FRA FRA"]) expect(screen.getAllByLabelText(new RegExp(`^${code}$`)).at(-1)!).toHaveProperty("checked", false);
+    fireEvent.change(bands[2].querySelectorAll("input.input")[1], { target: { value: "10" } });
+    expect(bands[2].querySelector(".row")!.textContent).toBe("Over 6000 km7 to 18 nights");
+  });
+  it("gives Tunisia its own alert limit", () => {
+    render(<WatchEditor id={1} initial={newWatch("tunisia")} origins={origins} />);
+    expect((screen.getByLabelText(/Alert below/) as HTMLInputElement).value).toBe("80");
   });
 });

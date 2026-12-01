@@ -6,6 +6,7 @@ import { logout } from "@/lib/actions";
 import { requireUser } from "@/lib/auth";
 import { asOf, count, euroShort } from "@/lib/format";
 import { getLastRun, getWatchBests, getWatches } from "@/lib/queries";
+import { MODE_NAMES, watchPath } from "@/lib/watch-schema";
 
 export const metadata = { title: "Watches" };
 
@@ -19,6 +20,7 @@ export default async function WatchesPage() {
       <PageHead title="Watches" detail="What the tracker follows, and when it sends a message.">
         <Link className="btn btn-primary btn-sm" href="/watches/new?mode=tunisia">New Tunisia watch</Link>
         <Link className="btn btn-sm" href="/watches/new?mode=explore">New Explore watch</Link>
+        <Link className="btn btn-sm" href="/watches/new?mode=world">New World watch</Link>
       </PageHead>
       <div className="grid grid-cols-2 gap-3 min-[900px]:grid-cols-3">
         <Stat label="Cheapest trip of all watches" value={best ? euroShort(best.price) : "–"} note={best?.name} tone={best && best.price <= best.max ? "good" : undefined} />
@@ -38,19 +40,20 @@ export default async function WatchesPage() {
                 </div>
                 <div className="flex-none text-right">
                   <p className="text-2xl font-bold leading-7 tracking-tight">{b ? euroShort(b.price) : "–"}</p>
-                  <p className={`text-[0.8125rem] ${b ? (b.price <= b.max ? "text-good" : "text-bad") : "text-muted"}`}>max {euroShort(w.max_price_eur)}</p>
+                  <p className={`text-[0.8125rem] ${b ? (b.price <= b.max ? "text-good" : "text-bad") : "text-muted"}`}>{w.max_price_eur >= 10_000 ? "no limit" : `max ${euroShort(w.max_price_eur)}`}</p>
                 </div>
               </div>
               <div className="mb-5 mt-3 flex flex-wrap gap-1">
-                <span className="tag">{w.mode === "tunisia" ? "Tunisia" : "Explore"}</span>
+                <span className="tag">{MODE_NAMES[w.mode]}</span>
                 {b && <span className="tag">{count(b.n)} trip{b.n === 1 ? "" : "s"}</span>}
+                {w.alert_below_eur !== null && <span className="tag">alert below {euroShort(w.alert_below_eur)}</span>}
                 {w.max_vacation_days !== null && <span className="tag">max {w.max_vacation_days} {w.max_vacation_days <= 1 ? "day" : "days"} off</span>}
                 {!w.active && <span className="tag">off</span>}
                 {w.active && !w.alerts_enabled && <span className="tag">no alerts</span>}
               </div>
               <div className="mt-auto grid grid-cols-2 gap-2">
                 <Link className="btn btn-sm" href={`/watches/${w.id}`}>Edit</Link>
-                {w.active ? <Link className="btn btn-sm" href={`/${w.mode}?watch=${w.id}`}>Show trips</Link> : <span className="btn btn-sm opacity-50">Off</span>}
+                {w.active ? <Link className="btn btn-sm" href={watchPath(w.mode, w.id)}>Show trips</Link> : <span className="btn btn-sm opacity-50">Off</span>}
               </div>
             </li>
           );

@@ -38,9 +38,9 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 
 ## Alerts
 
-19. **all_time_low and big_drop only up to 1.25× the max price.** Otherwise every €5 move on a €400 trip would be a message.
-20. Trips inside the **summary** count as reported. An alert is remembered only after Telegram accepted it.
-21. **Big drop** compares with the median of daily medians per route and month (`route_month_daily`, one row per day); at least 5 days needed.
+19. *(replaced by 64)*
+20. An alert is remembered only after Telegram accepted it.
+21. *(replaced by 60)*
 
 ## App and operations
 
@@ -116,3 +116,46 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 57. **Chosen destination** is its own address parameter (`place`). Destinations above the limit are grey and still tappable; an own max price hides
     dearer ones. A cluster stands at its cheapest destination; tapping it zooms in.
 58. **No tiles** (style refused, tiles fail, 12 s without one, no WebGL): the simple map with a notice and "Try again".
+
+## World and deals (2026-12-01)
+
+59. **World needs return tickets.** Long-haul airlines sell them far below two one-ways, so one-way legs alone (PLAN §4) cannot cover it. Kiwi's
+    return search is used in two steps: **sweeps** (`returnOnePerCityItineraries`: one price per city and departure week, no flights; table
+    `city_offers`) and **details** (`returnItineraries` for the best finds: all flights). A ticket is stored as two fares sharing `bundle`, each with
+    half the price; they never mix with one-way legs and never merge with the one-way price of a flight. Existing one-way fares are
+    combined as well where they fit a band.
+60. **Usually ~X €** = (1 − w) × prior + w × stored median. *Prior* for a return trip, by great-circle distance:
+
+    | Band | Formula | Example |
+    |---|---|---|
+    | under 2,500 km | 92.4 € + 0.0342 €/km | 1,000 km: 127 € |
+    | 2,500 to 6,000 km | −128.8 € + 0.119 €/km | 4,500 km: 407 € |
+    | over 6,000 km | 528.7 € + 0.0492 €/km | 9,000 km: 972 € |
+
+    Fitted on 2026-12-01 to 771 medians (Ryanair/Wizz pairs per month and 808 sweep prices of 4 weeks in January, March, May, September): per band
+    the line with the smallest sum of |log(price / line)|, median error 23 %. The base of the middle band is negative; inside the band
+    the price never is. `python -m flight_tracker calibrate` fits it again to whatever is stored and prints it; Settings → "Distance prior" applies it.
+    Four weeks of one day of prices is thin: run it again after some weeks.
+61. **Median:** the exact route and calendar month once 7 days of it are known, otherwise destination country + calendar month, fully counted
+    from 15 fares (fewer: share of 15). The country's median is a *factor*: every fare is divided by the prior of its own distance first.
+    A plain country median made Barcelona look 62 % cheap because Tenerife was in it. One-way trips compare with one-way prices, return tickets
+    with sweep prices.
+62. **Score** = 1 − (price + penalties) / usually. The shown % and the labels use the raw price. *Deal* from 40 %, *possible mistake fare* from 60 %
+    **and** at least half real data behind "usually". Penalties (editable): 10 € per vacation day where the band penalises them, 8 € per hour
+    beyond 1.6 × the best known time, 20 € overnight layover (the whole of 01:00 to 05:00), 25 € separate tickets, 15 € per departure before 05:00.
+63. **Bands** are measured from the airport one leaves from. *Near*: must contain a Saturday ("weekend"). *Far*: 5 to 8 vacation days; nights follow
+    (first day + 2 = 7 to 8 + three weekends = 14), an own range wins. Sweeps ask for 7 to 9 nights there, which fits from any weekday.
+    New York is far from Basel (6,170 km), Boston is not (5,860 km).
+64. **One message per run and person** (if there is anything new): Tunisia (price + 10 € per vacation day ≤ "Alert below") → possible mistake fare
+    → best World → best Weekend, by score. Not for saving less than 25 €, a score below 20 %, or sweep prices without flights.
+    Trips to the airports of a Tunisia watch only count there or as mistake fares. *Similar* = same destination, overlapping dates, within 10 €:
+    one message, all of them remembered. The link is the booking page if one page books everything, else the trip in the app.
+    The old alert kinds (under max, all-time low, big drop, summary) are gone.
+65. **Sweeps** ask every week of the next 12 months per band, daily, 8 per run at most (about 160 a day); a one-month window returned only its first
+    and last days for long-haul. Near asks for "anywhere" (Kiwi answers with its 85 most interesting cities); mid and far ask for 50 and
+    75 airports by name (`airports.world`), because country names returned the alphabetically first airports. Other airports Kiwi names are
+    added with the time zone of their neighbour. Details: 6 per run, for the best sweep finds without flights.
+66. **A sweep price the detail search cannot confirm** (within 5 %, same dates) is removed. Kiwi counts nights at the destination, we from departure to
+    departure, so details ask two nights shorter as well.
+67. **World list:** best 3 trips per destination, band and month, at most 4,000, every destination at least once. No price limit is stored as 10,000.
+

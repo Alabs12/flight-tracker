@@ -10,13 +10,13 @@ const fare = (over: Partial<SearchFare>): number => {
   const id = next++;
   fares[id] = {
     id, origin: "BSL", dest: "BCN", dep_date: "2027-02-05", dep_time: "19:00:00", dep_not_before: null, arr_date: "2027-02-05", arr_time: "20:40:00", arr_estimated: false,
-    carrier: "VY", flight_no: "", stops: 0, via: [], separate_tickets: false, price: 30, bag_label: "", source: "kiwi", sources: [], booking_url: "", last_seen: 0, minutes: 100, minutes_estimated: false, ...over,
+    carrier: "VY", flight_no: "", stops: 0, via: [], separate_tickets: false, price: 30, bag_label: "", bundle: false, duration_min: null, source: "kiwi", sources: [], booking_url: "", last_seen: 0, minutes: 100, minutes_estimated: false, ...over,
   };
   return id;
 };
 const trip = (key: string, out: number[], ret: number[], over: Partial<SearchTrip>): SearchTrip => ({
   trip_key: key, vacation_days: 0, vacation_estimated: false, origin: "BSL", dest_in: "BCN", dest_out: "BCN", return_to: "BSL", out_date: "2027-02-05", ret_date: "2027-02-07", nights: 2,
-  pattern: "Fri→Sun", total: 60, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: out, ret_ids: ret, warnings: [], ...over,
+  pattern: "Fri→Sun", total: 60, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: out, ret_ids: ret, warnings: [], kind: "legs", band: "", offer: null, expected: null, deal_pct: null, deal_score: null, deal_label: "", ...over,
 });
 
 const back = (over: Partial<SearchFare> = {}) => fare({ origin: "BCN", dest: "BSL", dep_date: "2027-02-07", dep_time: "20:00:00", arr_date: "2027-02-07", arr_time: "21:40:00", ...over });
@@ -58,7 +58,7 @@ describe("sort modes", () => {
   it("gives every tab the first row of its order, and nothing for no rows", () => {
     const tops = sortTops(ROWS);
     for (const s of ["cheapest", "best", "fastest"] as const) expect(tops[s]).toBe(sortRows(ROWS, s)[0]);
-    expect(sortTops([])).toEqual({ cheapest: null, best: null, fastest: null });
+    expect(sortTops([])).toEqual({ cheapest: null, best: null, fastest: null, deal: null });
   });
   it("does not change the list it is given", () => {
     const before = [...ROWS];
@@ -198,7 +198,7 @@ describe("durations", () => {
 describe("the address", () => {
   it("round-trips every filter", () => {
     const f: Filters = {
-      watch: 2, origins: ["BSL", "SXB"], dests: ["TUN"], countries: ["ES"], patterns: ["Fri→Sun", "Thu→Sun"], nightsMin: 2, nightsMax: 4, maxVacation: 0.5, maxPrice: 80, date: "2027-02-05", week: "2027-02-05",
+      trip: "weekend", watch: 2, origins: ["BSL", "SXB"], dests: ["TUN"], countries: ["ES"], patterns: ["Fri→Sun", "Thu→Sun"], nightsMin: 2, nightsMax: 4, maxVacation: 0.5, maxPrice: 80, date: "2027-02-05", week: "2027-02-05",
       stops: [0, 1], airlines: ["FR", "U2"], departure: [1080, 1440], return: [0, 720], selfTransfer: false, group: true, view: "trips", map: false, calendar: true, place: "BCN", sort: "best",
     };
     const search: Record<string, string[]> = {};
@@ -216,5 +216,43 @@ describe("the address", () => {
     const f = parseFilters({ stops: "0", air: "FR", max: "50", place: "BCN", sort: "best", view: "trips", cal: "1" });
     expect(sidebarCount(f)).toBe(3);
     expect(filterQuery({ ...f, ...CLEARED })).toBe("?view=trips&cal=1&sort=best");
+  });
+});
+
+describe("world", () => {
+  const W = [
+    trip("far", A.out_ids, A.ret_ids, { total: 500, dest_in: "TNG", dest_out: "TNG", max_allowed: 10_000, deal_score: 48, deal_pct: 50, deal_label: "deal", kind: "bundle" }),
+    trip("near", A.out_ids, A.ret_ids, { total: 60, max_allowed: 10_000, deal_score: 10, deal_pct: 30, kind: "offer", stops: -1 }),
+    trip("near2", A.out_ids, A.ret_ids, { total: 90, out_date: "2027-03-05", max_allowed: 10_000, deal_score: 45, deal_pct: 41, deal_label: "deal" }),
+    trip("old", A.out_ids, A.ret_ids, { total: 10, dest_in: "EDI", max_allowed: 10_000 }),
+  ];
+  const rows = buildRows(W, fares);
+  const world = parseFilters({ trip: "world" });
+  it("sorts by deal score, unrated trips last", () => {
+    expect(sortRows(rows, "deal").map((r) => r.trip.trip_key)).toEqual(["far", "near2", "near", "old"]);
+    expect(sortTops(rows).deal!.trip.trip_key).toBe("far");
+  });
+  it("shows everything: there is no price limit", () => {
+    expect(applyFilters(rows, world, countryOf)).toHaveLength(4);
+    expect(applyFilters(rows, { ...world, maxPrice: 80 }, countryOf).map((r) => r.trip.trip_key)).toEqual(["near", "old"]);
+  });
+  it("shows the best deal per destination, green when it is one", () => {
+    expect(destinations(rows, world, countryOf).map((d) => [d.code, d.best.trip.trip_key, d.under])).toEqual([["TNG", "far", true], ["BCN", "near2", true], ["EDI", "old", false]]);
+    expect(destinations(rows, { ...world, sort: "cheapest" }, countryOf).map((d) => [d.code, d.best.trip.trip_key, d.under])).toEqual([["EDI", "old", false], ["BCN", "near", false], ["TNG", "far", true]]);
+  });
+  it("does not count unknown stops as direct", () => {
+    expect(applyFilters(rows, { ...world, stops: [0] }, countryOf).map((r) => r.trip.trip_key)).not.toContain("near");
+    expect(destinations(rows.filter((r) => r.trip.kind === "offer"), world, countryOf)[0].direct).toBeNull();
+  });
+  it("has its own default sort and keeps it out of the address", () => {
+    expect([world.sort, parseFilters({}).sort]).toEqual(["deal", "cheapest"]);
+    expect(filterQuery(world)).toBe("?trip=world");
+    expect(filterQuery({ ...world, sort: "cheapest" })).toBe("?trip=world&sort=cheapest");
+    expect(parseFilters({ trip: "world", sort: "cheapest" }).sort).toBe("cheapest");
+    expect(filterQuery({ ...NONE, sort: "deal" })).toBe("?sort=deal");
+    expect(filterQuery({ ...world, maxPrice: 5, ...CLEARED })).toBe("?trip=world");
+  });
+  it("uses the known length of a ticket", () => {
+    expect(flightMinutes({ origin: "X", dest: "Y", dep_date: "2027-01-01", dep_time: null, arr_date: null, arr_time: null, arr_estimated: false, via: [], duration_min: 905 }, {})).toEqual({ minutes: 905, estimated: false });
   });
 });

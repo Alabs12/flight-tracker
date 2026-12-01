@@ -32,7 +32,8 @@ How one run works (`fetcher/src/flight_tracker/runner.py`):
    circuit breaker. Tasks are leased in Postgres and a source is locked while a run uses it, so GitHub and the laptop never collide.
 3. Prices are stored; `fare_history` gets a row only when a price changes. Fares that a new answer contradicts are retired.
 4. Google result pages add flight times for the cheapest trips, and stand in for Tunisia routes whose calendar failed.
-5. The same flight from several sources becomes one fare at the cheapest price. `trips.py` builds the trips of every watch, `alerts.py` decides and dedupes, `telegram.py` sends.
+5. World: Kiwi sweeps (one price per city and week) and return tickets for the best finds.
+6. The same flight from several sources becomes one fare at the cheapest price. `trips.py` builds the trips of every watch, `deals.py` rates them, `alerts.py` picks the one message of the run, `telegram.py` sends it.
 
 ## Local development
 
@@ -89,4 +90,5 @@ The database tests use their own database `flight_test`, which is wiped for ever
 | `recompute` | Trips and alerts from stored fares, no requests |
 | `probe` | Live check of every source (`python probe.py` is the same) |
 | `cleanup` | Size report; deletes only with `--confirm` |
+| `calibrate` | Fits the distance prior of the deal score to the stored fares, changes nothing |
 | `telegram-chat-id`, `telegram-test` | Find your chat id, send a test message |

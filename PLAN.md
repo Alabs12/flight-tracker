@@ -46,7 +46,7 @@ Built with Claude Code. Hosting: Vercel Hobby (web) + GitHub Actions (fetcher) +
 | Bot protection | **No workarounds**: no stealth or headless-browser tricks, no captcha solving, no proxy or IP rotation, no faked identities. A site that blocks plain requests is not used (Ala, 2026-11-30). |
 | Explore sorting & price | Always sort **cheapest first**. Default max **€120 per trip (return)**, configurable per watch, can go much lower (e.g. €50). |
 | Work end & half days | Normal finish **16:00**. Sometimes Ala can work a **half day**, which counts as 0.5 vacation day. |
-| Alerts timing | **Instant** Telegram message per deal (deduped). No daily digest. |
+| Alerts timing | **One Telegram message per run** with the best new deal, any time, no cap. *(Changed by Ala on 2026-12-01, was: one message per deal)* |
 | Currency / pax | EUR, 1 adult (make pax count a setting for later) |
 
 ---
@@ -277,6 +277,15 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 | Volotea, Tunisair | ☑ adapters; 🌐 probed live; ☐ over days |
 | Transavia, Eurowings, Norwegian, easyJet, Nouvelair, Vueling | not used, see `docs/sources.md` |
 | Merged fares (same flight = one fare) | ☑ tested |
+
+### ☑ Phase 8: World and deal score (2026-12-01)
+
+| Part | State |
+|---|---|
+| World watch: bands, vacation-day ranges, 12 months | ☑ tested; 🌐 12 sweeps and 10 detail searches live, 808 prices stored locally; ☐ from GitHub and over days |
+| Deal score, labels, "usually" | ☑ tested; prior calibrated on stored fares; ☐ calibrate again after some weeks |
+| One message per run | ☑ tested against a fake Telegram; ☐ first real one |
+| Weekend / World switch, worldwide "To" and map | ☑ in Chrome with real data; ☐ on Vercel |
 
 ---
 

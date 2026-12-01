@@ -6,7 +6,7 @@ import type { GeoJSONSource, Map as MapLibre, StyleSpecification } from "maplibr
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { MapData } from "@/lib/map-data";
-import { boundsOf, CLUSTER_MAX_ZOOM, clusterPlaces, DEFAULT_BOUNDS, restyle, type LonLat } from "@/lib/trip-map";
+import { boundsOf, CLUSTER_MAX_ZOOM, clusterPlaces, DEFAULT_BOUNDS, restyle, WORLD_BOUNDS, type LonLat } from "@/lib/trip-map";
 import { House } from "../icons";
 import { PricePill } from "./price-pill";
 
@@ -52,6 +52,11 @@ export default function TripMap({ data, onSelect, onFail }: { data: MapData; onS
     fail.current = onFail;
   });
 
+  const latest = useRef(data);
+  useEffect(() => {
+    latest.current = data;
+  });
+
   // --- the map itself, once
   useEffect(() => {
     const abort = new AbortController();
@@ -62,7 +67,7 @@ export default function TripMap({ data, onSelect, onFail }: { data: MapData; onS
       .then((style) => {
         if (abort.signal.aborted || !box.current) return;
         made = new maplibregl.Map({
-          container: box.current, style, bounds: DEFAULT_BOUNDS, minZoom: 1.5, maxZoom: 11, dragRotate: false, pitchWithRotate: false, touchPitch: false,
+          container: box.current, style, bounds: latest.current.world ? WORLD_BOUNDS : DEFAULT_BOUNDS, minZoom: 0, renderWorldCopies: false, maxZoom: 11, dragRotate: false, pitchWithRotate: false, touchPitch: false,
           attributionControl: { compact: false }, fadeDuration: calm() ? 0 : 200,
         });
         const m = made;
@@ -118,14 +123,10 @@ export default function TripMap({ data, onSelect, onFail }: { data: MapData; onS
 
   // --- fit to what is visible, whenever that changes
   const visible = [...data.home.map((h) => h.code), ...data.places.map((p) => p.code)].join();
-  const latest = useRef(data);
-  useEffect(() => {
-    latest.current = data;
-  });
   useEffect(() => {
     if (!map) return;
     const bounds = latest.current.places.length ? boundsOf([...latest.current.home, ...latest.current.places].map((x) => x.at)) : null;
-    map.fitBounds(bounds ?? DEFAULT_BOUNDS, { padding: bounds ? { top: 36, bottom: 40, left: 44, right: 60 } : 0, maxZoom: 6.5, duration: calm() ? 0 : 500 });
+    map.fitBounds(bounds ?? (latest.current.world ? WORLD_BOUNDS : DEFAULT_BOUNDS), { padding: bounds ? { top: 36, bottom: 40, left: 44, right: 60 } : 0, maxZoom: 6.5, duration: calm() ? 0 : 500 });
   }, [map, visible]);
 
   const clusters = useMemo(() => clusterPlaces(data.places, zoom, data.selected), [data.places, data.selected, zoom]);

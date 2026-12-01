@@ -36,6 +36,12 @@ easyJet, Vueling and Nouvelair are covered by Kiwi and Google, Eurowings, Transa
 - No destination = anywhere, one itinerary per destination (BSL Friday after 18:00, max 2 stops, max €80: 11 rows). Departure time is respected.
 - No origin ("from anywhere back to BSL"): 0 rows. With a list of origins it works (11 airports, 2 days: 47 rows).
 - Never more than 50 rows although 300 were asked for: treated as cut off.
+- **Return search** `returnItineraries` (2026-12-01, 12 of 12): nights range, all flights of both directions, at most 50. Airports of the two
+  directions may differ unless `allowChangeInboundSource` / `allowChangeInboundDestination` are false.
+- **One per city** `returnOnePerCityItineraries` (2026-12-01, 19 of 19): price, dates, city with coordinates, no flights; 80 to 85 cities. Without
+  destination Kiwi picks well-known ones. Country ids return the alphabetically first airports; airport ids work. One week: 62 to 71 of 75 long-haul
+  airports; a whole month: only its first and last days.
+- `kiwi.com/deep?...&return=` forwards to the return search.
 - Prices include Kiwi's margin: BSL→NBE 3 Feb €47, Google had €32. The merge keeps the cheaper one.
 - `kiwi.com/deep?from=&to=&departure=` answers 302 to the matching search: used as booking link.
 - Nothing is known yet about its rate limit. A refusal (403) or 429 opens the circuit breaker.
@@ -109,4 +115,4 @@ The probe keeps checking one endpoint.
 ## Fixtures
 
 `fetcher/tests/fixtures`: `probe/` (probe answers), `live/` (a real Ryanair + Wizz run), `live_google/` (a run with half-refused calendar),
-`google/` (single pages and calendars), `new_sources/` (Kiwi), `worker/` (Kiwi, Volotea, Tunisair for a whole worker run). Scrubbed: no cookies, tokens or location of the requester.
+`google/` (single pages and calendars), `new_sources/` (Kiwi, also sweeps and return tickets), `worker/` (Kiwi, Volotea, Tunisair for a whole worker run). Scrubbed: no cookies, tokens or location of the requester.

@@ -2,14 +2,14 @@
 
 import Link from "next/link";
 import { useState } from "react";
-import { ago, airline, dayYear, daysOff, duration, euro, euroShort, legTime, priceChange, sourceList, sourceName } from "@/lib/format";
+import { ago, airline, dayYear, daysOff, DEAL_LABELS, dealText, duration, euro, euroShort, legTime, priceChange, sourceList, sourceName, usually } from "@/lib/format";
 import { combine, type Point } from "@/lib/history";
 import type { Row, SearchFare } from "@/lib/search";
 import { Chevron, External } from "../icons";
 import { PriceChart } from "../price-chart";
 import { useDismiss } from "../ui";
 import { AirlineBadge, JourneyRow, Note } from "./journey";
-import { cityOf, type Airports } from "./common";
+import { cityOf, NO_LIMIT, type Airports } from "./common";
 
 const route = (f: SearchFare) => `${f.origin} → ${f.dest}`;
 
@@ -54,11 +54,11 @@ function LegDetails({ leg, change, now }: { leg: SearchFare; change: boolean; no
           <p className="text-sm font-semibold text-ink">{[leg.origin, ...leg.via, leg.dest].join(" → ")}</p>
           <p>{dayYear(leg.dep_date)}, {legTime(leg)}{leg.minutes !== null && `, ${duration(leg.minutes, leg.minutes_estimated)}`}</p>
           <p>{[`${airline(leg.carrier)} ${leg.flight_no}`.trim(), leg.bag_label || "check bag rules"].join(", ")}</p>
-          <p>Found on {sourceList(leg.sources) || sourceName(leg.source)}, seen {ago(leg.last_seen, now)}</p>
+          {leg.offer ? <p>Cheapest price of that week on Kiwi.com. The flights are looked up for the best deals.</p> : <p>Found on {sourceList(leg.sources) || sourceName(leg.source)}, seen {ago(leg.last_seen, now)}</p>}
         </div>
         <div className="flex-none text-right">
-          <p className="font-bold">{euro(leg.price)}</p>
-          {leg.booking_url && <a className="link" href={leg.booking_url} target="_blank" rel="noreferrer" aria-label={`Book ${route(leg)} for ${euro(leg.price)}`}>Book</a>}
+          <p className="font-bold">{leg.bundle ? <span className="text-[0.8125rem] font-medium text-muted">return ticket</span> : euro(leg.price)}</p>
+          {leg.booking_url && !leg.bundle && <a className="link" href={leg.booking_url} target="_blank" rel="noreferrer" aria-label={`Book ${route(leg)} for ${euro(leg.price)}`}>Book</a>}
         </div>
       </div>
     </li>
@@ -75,9 +75,12 @@ export function TripCard({ row, watchId, airports, now, historyOf }: { row: Row;
   const before = points.length > 1 ? points[points.length - 2].price : null;
   const change = before === null ? null : priceChange(t.total, before);
   const under = t.total <= t.max_allowed;
+  const limited = t.max_allowed < NO_LIMIT;
   const bags = [...new Set(legs.map((l) => l.bag_label || "check bag rules"))].join(", ");
   const city = cityOf(airports, t.dest_in);
   const country = airports[t.dest_in]?.country;
+  const deal = dealText(t.deal_pct);
+  const label = DEAL_LABELS[t.deal_label];
   const tags = [t.pattern, `${t.nights} night${t.nights === 1 ? "" : "s"}`, t.open_jaw && "open jaw", t.self_transfer && "self-transfer"].filter(Boolean) as string[];
   return (
     <article className="card card-hover" aria-label={`${t.origin} to ${city}, ${euroShort(t.total)}`}>
@@ -91,14 +94,19 @@ export function TripCard({ row, watchId, airports, now, historyOf }: { row: Row;
           <div className="flex items-end justify-between gap-3 min-[720px]:block min-[720px]:text-right">
             <div>
               <p className="text-[1.75rem] font-bold leading-8 tracking-tight">{euroShort(t.total)}</p>
-              {change ? <p className={`text-[0.8125rem] font-medium ${change.tone === "good" ? "text-good" : "text-bad"}`}>{change.text}</p> : under && <p className="text-[0.8125rem] font-medium text-good">under max</p>}
+              {t.expected !== null && (
+                <p className="text-[0.8125rem] text-muted">
+                  {deal && <span className={`font-semibold ${label ? "text-good" : "text-ink"}`}>{deal} </span>}usually {usually(t.expected)}
+                </p>
+              )}
+              {change ? <p className={`text-[0.8125rem] font-medium ${change.tone === "good" ? "text-good" : "text-bad"}`}>{change.text}</p> : under && limited && <p className="text-[0.8125rem] font-medium text-good">under max</p>}
             </div>
             <div className="text-right text-[0.8125rem] text-muted">
               <p>1 adult · {bags}</p>
               <p className={t.vacation_days === 0 ? "text-ink" : ""}>{daysOff(t.vacation_days, t.vacation_estimated)}</p>
             </div>
           </div>
-          <div className="flex flex-wrap gap-1 min-[720px]:justify-end">{tags.map((x) => <span key={x} className="tag">{x}</span>)}</div>
+          <div className="flex flex-wrap gap-1 min-[720px]:justify-end">{label && <span className="tag !border-[#2c7d51] !text-good">{label}</span>}{tags.map((x) => <span key={x} className="tag">{x}</span>)}</div>
           <DealButton legs={legs} />
         </div>
       </div>
@@ -124,7 +132,7 @@ export function TripCard({ row, watchId, airports, now, historyOf }: { row: Row;
             </div>
             <div className="min-w-0">
               <h3 className="mb-3 text-sm font-semibold">Price history</h3>
-              {loaded ? <PriceChart title="Whole trip" points={points} now={now} /> : <span className="skeleton block h-32 w-full" role="status" aria-label="Loading price history" />}
+              {t.kind === "offer" ? <p className="text-sm text-muted">Starts when the flights are known.</p> : loaded ? <PriceChart title="Whole trip" points={points} now={now} /> : <span className="skeleton block h-32 w-full" role="status" aria-label="Loading price history" />}
               <Link href={`/trip?watch=${watchId}&key=${encodeURIComponent(t.trip_key)}`} className="link mt-1">All details and alerts</Link>
             </div>
           </div>

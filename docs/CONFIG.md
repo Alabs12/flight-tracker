@@ -22,6 +22,16 @@ App changes take effect with the next run; "Recompute results" on a watch page a
 
 A new origin must first be added under Settings.
 
+**Tunisia: Alert below** (80 €): message when price + 10 € per vacation day is at most this. Empty = no message.
+
+**World watches** have distance bands instead of nights, patterns and dates (the next 12 months are always searched):
+
+| Band | Nights | Vacation days | Stops | |
+|---|---|---|---|---|
+| under 2,500 km | 2 to 4 | any, cost points | 1 | must contain a Saturday |
+| 2,500 to 6,000 km | 4 to 9 | any, cost points | 1 | |
+| over 6,000 km | follow (7 to 14) | 5 to 8, others are not shown, no points | 2 | "Long-haul also from" adds airports, off by default |
+
 ## Settings (app → Settings, owner only)
 
 Stored in `app_settings`. Only changed values are stored; the defaults live in `fetcher/src/flight_tracker/config.py` and
@@ -32,11 +42,13 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | departure times per origin | BSL, SXB 18:00/14:00 · FKB 18:15/14:15 · STR, FRA, ZRH 19:30/15:30 | Earliest flight after a full / half day (table `origin_settings`) |
 | `half_day_return_arrival` | 10:00 | Landing on a working day by then costs 0.5 day |
 | `night_arrival_cutoff` | 03:00 | Landing before then counts as the evening before |
-| `alert_redrop_eur` | 5 | Alert again for the same trip only after this drop |
-| `alert_big_drop_pct` | 25 | Below the 30-day median of route + month |
-| `alert_atl_min_days` | 7 | History needed for "all-time low" |
-| `alert_price_factor` | 1.25 | Low and drop alerts only up to max price × this |
-| `alert_top_n` | 10 | Single messages per run, the rest is one summary |
+| `alert_redrop_eur`, `alert_group_eur` | 10, 10 | Repeat only when this much cheaper; similar = within this |
+| `deal_min_saving_eur`, `deal_min_score` | 25, 20 | No message below (€ saved, score in %) |
+| `deal_pct`, `mistake_pct` | 40, 60 | % below usual for the labels |
+| `deal_penalties` | vacation_day 10, slow_hour 8, slow_factor 1.6, overnight_layover 20, self_transfer 25, night_departure 15 | € added before comparing |
+| `deal_prior` | see DECISIONS 60 | Expected return price by distance |
+| `deal_full_fares`, `deal_full_days` | 15, 7 | Stored data that replaces the prior |
+| `world_sweeps_per_run`, `world_details_per_run`, `world_sweep_hours` | 8, 6, 22 | World requests |
 | `source_fail_alert_runs` | 3 | Message when a source fails this often in a row |
 | `hubs` | STN BGY BCN BUD PMI | Self-transfer airports |
 | `min_connection_minutes` | 180 | Between separate tickets |
@@ -71,7 +83,7 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `run_overhead_seconds` | 75 | Job setup time in the minutes estimate |
 
 Without a field in the app (insert into `app_settings` by SQL if ever needed): `tier1_hours` 4.5, `tier2_hours` 22, `tier3_hours` 70,
-`stale_days` [3, 6, 14], `alert_baseline_min_days` 5, `browse_factor` 1.5, `trips_per_out_date` 12, `max_cached_trips` 6000.
+`stale_days` [3, 6, 14], `browse_factor` 1.5, `trips_per_out_date` 12, `max_cached_trips` 6000.
 
 At the defaults Neon is awake about 14 minutes an hour: roughly 43 CU-hours a month at 0.25 CU, plus 8 for the app. The laptop adds little
 as long as its runs overlap the idle time.

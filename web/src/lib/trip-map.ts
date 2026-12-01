@@ -1,13 +1,14 @@
 /** Geometry behind the map. Pure functions, no MapLibre: tested in src/test. */
 
 export type LonLat = [number, number];
-export type Place = { code: string; city: string; at: LonLat; price: number; under: boolean; n: number };
-export type Cluster = { id: string; at: LonLat; price: number; under: boolean; places: Place[] };
+export type Place = { code: string; city: string; at: LonLat; price: number; under: boolean; n: number; /** % below usually */ pct?: number | null };
+export type Cluster = { id: string; at: LonLat; price: number; under: boolean; pct: number | null; places: Place[] };
 export type RoutePath = { points: LonLat[]; dashed: boolean; hubs: { code: string; at: LonLat }[] };
 export type Bounds = [LonLat, LonLat]; // south-west, north-east
 
 /** Europe and North Africa. */
 export const DEFAULT_BOUNDS: Bounds = [[-11, 30], [31, 60]];
+export const WORLD_BOUNDS: Bounds = [[-130, -45], [160, 65]];
 /** Above this zoom every destination stands alone. */
 export const CLUSTER_MAX_ZOOM = 8;
 
@@ -19,7 +20,7 @@ export function pixels([lon, lat]: LonLat, zoom: number): [number, number] {
 }
 
 /** Destinations whose pills would overlap become one, standing at and showing the cheapest of them. */
-export function clusterPlaces(places: Place[], zoom: number, selected: string | null = null, width = 72, height = 36): Cluster[] {
+export function clusterPlaces(places: Place[], zoom: number, selected: string | null = null, width = 112, height = 36): Cluster[] {
   const out: (Cluster & { px: [number, number] })[] = [];
   for (const p of [...places].sort((a, b) => a.price - b.price || a.code.localeCompare(b.code))) {
     const px = pixels(p.at, zoom);
@@ -28,9 +29,9 @@ export function clusterPlaces(places: Place[], zoom: number, selected: string | 
         ? out.find((c) => c.id !== selected && Math.abs(c.px[0] - px[0]) < width && Math.abs(c.px[1] - px[1]) < height)
         : undefined;
     if (near) near.places.push(p);
-    else out.push({ id: p.code, at: p.at, price: p.price, under: p.under, places: [p], px });
+    else out.push({ id: p.code, at: p.at, price: p.price, under: p.under, pct: p.pct ?? null, places: [p], px });
   }
-  return out.map((c) => ({ id: c.id, at: c.at, price: c.price, under: c.under, places: c.places }));
+  return out.map(({ id, at, price, under, pct, places: inside }) => ({ id, at, price, under, pct, places: inside }));
 }
 
 export function boundsOf(points: LonLat[]): Bounds | null {

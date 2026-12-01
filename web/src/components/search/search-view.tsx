@@ -3,7 +3,7 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { addDays } from "@/lib/dates";
-import { CLEARED, filterQuery, parseFilters, sidebarCount, type Filters, type Search } from "@/lib/filters";
+import { CLEARED, filterQuery, parseFilters, sidebarCount, type Filters, type Search, type TripLength } from "@/lib/filters";
 import { asOf, count, dayRange } from "@/lib/format";
 import { mapData } from "@/lib/map-data";
 import { applyFilters, buildRows, byWeekend, datePrices, destinations, facets, sortRows, sortTops, type Row } from "@/lib/search";
@@ -11,7 +11,7 @@ import { Calendar, FilterIcon, Grid, Left, ListIcon, MapIcon, SearchIcon } from 
 import { Empty } from "../page-parts";
 import { PricesAsOf } from "../refresh-button";
 import { Sheet } from "../ui";
-import { type SearchData, type Set as SetFilters } from "./common";
+import { limitOf, type SearchData, type Set as SetFilters } from "./common";
 import { DestinationGrid } from "./destination-grid";
 import { FilterPanel } from "./filter-panel";
 import { Heatmap } from "./heatmap";
@@ -49,8 +49,9 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
   const [sheet, setSheet] = useState(false);
   const results = useRef<HTMLDivElement>(null);
   const wide = useWide();
-  const explore = data.mode === "explore";
-  const path = `/${data.mode}`;
+  const explore = data.mode !== "tunisia";
+  const world = data.mode === "world";
+  const path = explore ? "/explore" : "/tunisia";
 
   // --- the address follows the filters; a place or view is a step the Back button undoes
   const address = useSearchParams().toString();
@@ -101,9 +102,10 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
   const strip = useMemo(() => datePrices(rows, now, countryOf, by), [rows, now, countryOf, by]);
   const days = useMemo(() => (now.calendar ? datePrices(rows, now, countryOf, "day") : []), [rows, now, countryOf]);
   const places = useMemo(() => destinations(rows, now, countryOf), [rows, now, countryOf]);
+  const all = useMemo(() => destinations(rows, { ...parseFilters({}), trip: world ? "world" : "weekend", maxPrice: null }, countryOf), [rows, world, countryOf]);
   const everywhere = explore && f.view === "everywhere" && !f.place;
   const mapOn = f.map ?? (everywhere && wide);
-  const map = useMemo(() => (mapOn ? mapData(data.watch.origins, places, sorted.slice(0, 100), data.fares, data.airports, now.place) : null), [mapOn, data, places, sorted, now.place]);
+  const map = useMemo(() => (mapOn ? mapData(data.watch.origins, places, sorted.slice(0, 100), data.fares, data.airports, now.place, world) : null), [mapOn, data, places, sorted, now.place, world]);
   const ceiling = Math.max(100, Math.ceil(choice.priceMax / 10) * 10);
 
   const visible = everywhere ? [] : sorted.slice(0, shown);
@@ -114,16 +116,17 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
   const unit = everywhere ? (total === 1 ? "destination" : "destinations") : total === 1 ? "trip" : "trips";
   const jump = () => results.current?.scrollIntoView({ behavior: "smooth", block: "start" });
 
-  const panel = <FilterPanel f={f} facets={choice} mode={data.mode} limit={data.watch.max_price_eur} ceiling={ceiling} countryName={(cc) => countries[cc] ?? cc} set={set} />;
+  const panel = <FilterPanel f={f} facets={choice} mode={data.mode} limit={limitOf(data)} ceiling={ceiling} countryName={(cc) => countries[cc] ?? cc} set={set} />;
   const card = (r: Row) => <li key={r.id}><TripCard row={r} watchId={data.watch.id} airports={data.airports} now={data.now} historyOf={historyOf} /></li>;
 
   return (
     <div className="pb-16 pt-4 min-[1024px]:pt-6">
       <h1 className="sr-only">{explore ? "Explore" : "Tunisia"} flights</h1>
-      <SearchBar f={f} data={data} patterns={patterns} places={places} ceiling={ceiling} set={set} onWatch={(id) => router.push(`${path}?watch=${id}`)} onSearch={jump} />
+      {explore && <TripLengthSwitch value={world ? "world" : "weekend"} onChange={(t) => router.push(t === "world" ? "/explore?trip=world" : "/explore")} />}
+      <SearchBar f={f} data={data} patterns={patterns} places={all} ceiling={ceiling} set={set} onWatch={(id) => router.push(`${path}?${world ? "trip=world&" : ""}watch=${id}`)} onSearch={jump} />
 
       <div className="mt-3 space-y-3">
-        <PriceStrip prices={strip} by={by} selected={explore ? f.week : f.date} onSelect={(d) => set(explore ? { week: d, date: null } : { date: d, week: null })} />
+        <PriceStrip prices={strip} by={by} all={world ? "All dates" : undefined} selected={explore ? f.week : f.date} onSelect={(d) => set(explore ? { week: d, date: null } : { date: d, week: null })} />
         {f.calendar && <Heatmap from={data.today} prices={days} selected={f.date} onSelect={(date) => set({ date, week: null })} />}
       </div>
 
@@ -148,7 +151,7 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
             <button type="button" className="btn btn-sm max-[559px]:flex-1 max-[559px]:!px-2 min-[1024px]:hidden" aria-haspopup="dialog" onClick={() => setSheet(true)}><FilterIcon />Filters{active > 0 && <span className="rounded-full bg-accent px-1.5 text-xs font-bold text-accent-ink">{active}</span>}</button>
             <button type="button" className="btn btn-sm max-[559px]:flex-1 max-[559px]:!px-2" aria-pressed={f.calendar} onClick={() => set({ calendar: !f.calendar })}><Calendar />Calendar</button>
             <button type="button" className="btn btn-sm max-[559px]:flex-1 max-[559px]:!px-2" aria-pressed={mapOn} onClick={() => set({ map: !mapOn })}><MapIcon />Map</button>
-            {explore && !everywhere && (
+            {explore && !world && !everywhere && (
               <label className="chip !min-h-10 max-[559px]:w-full max-[559px]:justify-center"><input type="checkbox" checked={f.group} onChange={(e) => set({ group: e.target.checked })} />Group by weekend</label>
             )}
           </div>
@@ -165,11 +168,16 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
           {total === 0 ? (
             <NoResults stored={rows.length} dear={applyFilters(rows, f, countryOf, ["price"]).length > 0} clear={clear} raise={() => set({ maxPrice: ceiling })} />
           ) : everywhere ? (
+            <>
+            <div role="group" aria-label="Sort by" className="flex gap-2">
+              {([["deal", "Best deal"], ["cheapest", "Cheapest"]] as const).map(([sort, label]) => <button key={sort} type="button" className="chip !min-h-10" aria-pressed={sort === "deal" ? f.sort === "deal" : f.sort !== "deal"} onClick={() => set({ sort })}>{label}</button>)}
+            </div>
             <DestinationGrid places={places} airports={data.airports} limit={placesShown} onSelect={(place) => { set({ place }); jump(); }} onMore={() => setPlacesShown(placesShown + PLACES)} />
+            </>
           ) : (
             <>
               <SortTabs tops={tops} value={f.sort} onChange={(sort) => set({ sort })} />
-              {f.group && explore ? (
+              {f.group && explore && !world ? (
                 byWeekend(visible).map(([friday, list]) => (
                   <section key={friday} className="pt-3">
                     <h2 className="section-title mb-3">{dayRange(friday, addDays(friday, 2))}</h2>
@@ -191,6 +199,17 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
       >
         {panel}
       </Sheet>
+    </div>
+  );
+}
+
+/** Two watches behind one page: weekends, or the whole world. */
+export function TripLengthSwitch({ value, onChange }: { value: TripLength; onChange: (t: TripLength) => void }) {
+  return (
+    <div role="group" aria-label="Trip length" className="mb-3 flex w-full rounded-xl border border-line bg-surface p-0.5 min-[560px]:w-fit">
+      {([["weekend", "Weekend"], ["world", "World"]] as const).map(([t, label]) => (
+        <button key={t} type="button" aria-pressed={value === t} className={`min-h-11 flex-1 rounded-[0.625rem] px-5 text-[0.9375rem] font-medium transition-colors ${value === t ? "bg-accent text-accent-ink" : "text-muted hover:text-ink"}`} onClick={() => value !== t && onChange(t)}>{label}</button>
+      ))}
     </div>
   );
 }

@@ -22,12 +22,30 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
   {
     title: "Alerts",
     items: [
-      { key: "alert_redrop_eur", label: "Alert again after a drop of €", help: "Same trip, at least this much cheaper than the lowest alert so far.", type: "number", fallback: 5, min: 0, max: 500 },
-      { key: "alert_big_drop_pct", label: "Big drop %", help: "Below the 30-day median of route and month.", type: "number", fallback: 25, min: 1, max: 90 },
-      { key: "alert_atl_min_days", label: "All-time low: days of history", help: "No all-time-low alert before this much history exists.", type: "number", fallback: 7, min: 1, max: 90 },
-      { key: "alert_price_factor", label: "Low / drop alerts up to max price ×", help: "1.25 = also up to 25% above your max price.", type: "number", fallback: 1.25, min: 1, max: 10 },
-      { key: "alert_top_n", label: "Single messages per run", help: "The rest goes into one summary.", type: "number", fallback: 10, min: 1, max: 30 },
+      { key: "alert_redrop_eur", label: "Repeat a trip after a drop of €", help: "One message per run. A trip, or a similar one, comes again only when it is this much cheaper.", type: "number", fallback: 10, min: 1, max: 500 },
+      { key: "alert_group_eur", label: "Similar: within €", help: "Same destination, overlapping dates and a price this close are one deal.", type: "number", fallback: 10, min: 0, max: 200 },
+      { key: "deal_min_saving_eur", label: "No message for saving less than €", help: "Compared with the usual price. Tunisia has its own limit.", type: "number", fallback: 25, min: 0, max: 1000 },
+      { key: "deal_min_score", label: "No message below a score of %", help: "% below usual after the penalties.", type: "number", fallback: 20, min: -100, max: 100 },
       { key: "source_fail_alert_runs", label: "Source alert after failed runs", help: "Telegram message when a source fails this many runs in a row.", type: "number", fallback: 3, min: 1, max: 50 },
+    ],
+  },
+  {
+    title: "Deal score",
+    items: [
+      { key: "deal_pct", label: "Deal from % below usual", help: "", type: "number", fallback: 40, min: 1, max: 99 },
+      { key: "mistake_pct", label: "Possible mistake fare from %", help: "Needs at least half real data behind the usual price.", type: "number", fallback: 60, min: 1, max: 99 },
+      { key: "deal_penalties", label: "Penalties in €", help: "Vacation day; per hour beyond slow_factor × the best known time; overnight layover; self-transfer; each departure between 00:00 and 05:00.", type: "json", fallback: { vacation_day: 10, slow_hour: 8, slow_factor: 1.6, overnight_layover: 20, self_transfer: 25, night_departure: 15 } },
+      { key: "deal_prior", label: "Distance prior", help: "Return price = base + per_km × km, per distance band. \"python -m flight_tracker calibrate\" fits it to the stored fares.", type: "json", fallback: { base: [92.4, -128.8, 528.7], per_km: [0.0342, 0.119, 0.0492], borders_km: [2500, 6000] } },
+      { key: "deal_full_fares", label: "Fares that replace the prior", help: "Stored fares of the destination country in that month.", type: "number", fallback: 15, min: 1, max: 500 },
+      { key: "deal_full_days", label: "Or days of the exact route", help: "", type: "number", fallback: 7, min: 1, max: 60 },
+    ],
+  },
+  {
+    title: "World",
+    items: [
+      { key: "world_sweeps_per_run", label: "Sweeps per run", help: "About 160 a day cover every week of the year.", type: "number", fallback: 8, min: 0, max: 30 },
+      { key: "world_details_per_run", label: "Flight lookups per run", help: "For the best finds of the sweeps.", type: "number", fallback: 6, min: 0, max: 20 },
+      { key: "world_sweep_hours", label: "Refresh every week after hours", help: "", type: "number", fallback: 22, min: 6, max: 168 },
     ],
   },
   {
@@ -143,6 +161,12 @@ function parseJsonSetting(def: SettingDef, value: string): unknown {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) throw bad;
   for (const [key, v] of Object.entries(parsed)) {
     if (!(key in (def.fallback as object))) throw bad;
+    if (def.key === "deal_prior") {
+      const shape = (def.fallback as Record<string, number[]>)[key];
+      if (!Array.isArray(v) || v.length !== shape.length || !v.every((n) => typeof n === "number" && Number.isFinite(n))) throw bad;
+      if (key === "borders_km" && !(v[0] > 0 && v[0] < v[1])) throw new Error(`${def.label}: the borders must grow`);
+      continue;
+    }
     const positive = (n: unknown) => typeof n === "number" && Number.isFinite(n) && n >= 0;
     if (def.key === "pacing_seconds") {
       if (!Array.isArray(v) || v.length !== 2 || !v.every(positive) || v[0] > v[1]) throw bad;

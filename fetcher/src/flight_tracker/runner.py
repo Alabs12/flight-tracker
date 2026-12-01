@@ -599,7 +599,7 @@ class Runner:
             if a in self.airports and b in self.airports:
                 distances[a, b] = distances[b, a] = distance_km(self.airports[a], self.airports[b])
         engine = Engine(
-            prior=self.config.deal_prior, penalties=self.config.deal_penalties, stats=db.deal_stats(self.conn, homes, self.now),
+            prior=self.config.deal_prior, penalties=self.config.deal_penalties, stats=db.deal_stats(self.conn, homes, self.config.deal_prior, self.now),
             countries={i: a.country_code for i, a in self.airports.items()}, distances=distances, best_minutes=ctx.best_minutes(all_legs, set(homes)),
             full_fares=self.config.deal_full_fares, full_days=self.config.deal_full_days,
             deal_pct=self.config.deal_pct, mistake_pct=self.config.mistake_pct,

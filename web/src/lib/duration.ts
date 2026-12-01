@@ -1,7 +1,7 @@
 /** Flight lengths. Departure and arrival are local to their airports, so the zones are needed. */
 
 type Zoned = { lat: number; lon: number; tz: string };
-type Timed = { origin: string; dest: string; dep_date: string; dep_time: string | null; arr_date: string | null; arr_time: string | null; arr_estimated: boolean; via: string[] };
+type Timed = { origin: string; dest: string; dep_date: string; dep_time: string | null; arr_date: string | null; arr_time: string | null; arr_estimated: boolean; via: string[]; duration_min?: number | null };
 
 const formats = new Map<string, Intl.DateTimeFormat>();
 
@@ -35,6 +35,7 @@ export function estimateMinutes(path: { lat: number; lon: number }[]): number {
 
 /** Length of one fare in minutes, with stops. null when an airport is unknown. */
 export function flightMinutes(f: Timed, airports: Record<string, Zoned | undefined>): { minutes: number | null; estimated: boolean } {
+  if (f.duration_min) return { minutes: f.duration_min, estimated: false };
   const a = airports[f.origin];
   const b = airports[f.dest];
   if (a && b && f.dep_time && f.arr_time && f.arr_date) {

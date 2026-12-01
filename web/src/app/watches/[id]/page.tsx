@@ -6,7 +6,7 @@ import { WatchEditor } from "@/components/watch-editor";
 import { requireUser } from "@/lib/auth";
 import type { Search } from "@/lib/filters";
 import { getOrigins, getWatch } from "@/lib/queries";
-import { newWatch, type WatchInput } from "@/lib/watch-schema";
+import { MODE_NAMES, newWatch, type WatchInput } from "@/lib/watch-schema";
 
 export const metadata = { title: "Watch" };
 
@@ -18,7 +18,7 @@ export default async function WatchPage({ params, searchParams }: { params: Prom
   let initial: WatchInput;
   let watchId: number | null = null;
   if (id === "new") {
-    initial = newWatch(search.mode === "explore" ? "explore" : "tunisia");
+    initial = newWatch(search.mode === "explore" || search.mode === "world" ? search.mode : "tunisia");
   } else {
     const watch = /^\d{1,9}$/.test(id) ? await getWatch(user.id, Number(id)) : null;
     if (!watch) notFound();
@@ -30,7 +30,7 @@ export default async function WatchPage({ params, searchParams }: { params: Prom
     <div className="mx-auto max-w-5xl">
       <Link className="link mt-3" href="/watches"><Left className="-ml-1.5" />All watches</Link>
       <div className="flex flex-wrap items-center justify-between gap-3 pb-2">
-        <h1 className="text-2xl font-semibold tracking-tight min-[720px]:text-[1.75rem]">{watchId ? initial.name : `New ${initial.mode === "tunisia" ? "Tunisia" : "Explore"} watch`}</h1>
+        <h1 className="text-2xl font-semibold tracking-tight min-[720px]:text-[1.75rem]">{watchId ? initial.name : `New ${MODE_NAMES[initial.mode]} watch`}</h1>
         {watchId && <RefreshButton mode="recompute" className="btn btn-sm">Recompute</RefreshButton>}
       </div>
       {search.saved && <p role="status" className="mt-2 text-sm text-good">Created. Prices for new routes appear over the next runs.</p>}

@@ -7,10 +7,10 @@ import { addDays } from "@/lib/dates";
 import type { Destination } from "@/lib/search";
 import { CloseSmall, SearchIcon } from "../icons";
 import { Sheet, useDismiss } from "../ui";
-import { cityOf, toggle, type SearchData, type Set } from "./common";
+import { cityOf, limitOf, toggle, type SearchData, type Set } from "./common";
 import { PriceGroup } from "./filter-panel";
 
-type Props = { f: Filters; data: SearchData; patterns: string[]; places: Destination[]; ceiling: number; set: Set; onWatch: (id: number) => void; onSearch: () => void };
+type Props = { f: Filters; data: SearchData; patterns: string[]; /** every stored destination, whatever the filters */ places: Destination[]; ceiling: number; set: Set; onWatch: (id: number) => void; onSearch: () => void };
 
 const join = (parts: (string | false | null | undefined)[], otherwise: string) => parts.filter(Boolean).join(", ") || otherwise;
 
@@ -22,13 +22,14 @@ function nightsText(f: Filters, data: SearchData): string {
 
 /** What each field says when closed. */
 export function fieldTexts(f: Filters, data: SearchData) {
-  const explore = data.mode === "explore";
+  const explore = data.mode !== "tunisia";
+  const limit = limitOf(data);
   const when = f.date ? day(f.date) : f.week ? dayRange(f.week, addDays(f.week, 2)) : "";
   return {
     from: f.origins.length === 1 ? `${cityOf(data.airports, f.origins[0])} (${f.origins[0]})` : join(f.origins, data.watch.origins.length > 3 ? `Any of ${data.watch.origins.length} airports` : data.watch.origins.join(", ")),
     to: explore ? (f.place ? `${cityOf(data.airports, f.place)} (${f.place})` : join(f.dests, "Anywhere")) : join(f.dests.length ? f.dests : f.place ? [f.place] : [], "All Tunisia"),
-    dates: join([when, ...f.patterns, nightsText(f, data)], explore ? "Any weekend" : `${data.watch.nights_min}–${data.watch.nights_max} nights, any date`),
-    price: f.maxPrice === null ? `${euroShort(data.watch.max_price_eur)}` : euroShort(f.maxPrice),
+    dates: join([when, ...f.patterns, nightsText(f, data)], data.mode === "world" ? "Any date, 12 months" : explore ? "Any weekend" : `${data.watch.nights_min}–${data.watch.nights_max} nights, any date`),
+    price: f.maxPrice !== null ? euroShort(f.maxPrice) : limit === null ? "No limit" : euroShort(limit),
   };
 }
 
@@ -88,7 +89,7 @@ function DatesField({ f, data, patterns, set }: Props) {
     <div className="space-y-4">
       {patterns.length > 0 && (
         <fieldset>
-          <legend className="field-label mb-2">Day pattern</legend>
+          <legend className="field-label mb-2">{data.mode === "world" ? "Distance" : "Day pattern"}</legend>
           <div className="flex flex-wrap gap-2">
             {patterns.map((p) => <button key={p} type="button" className="chip" aria-pressed={f.patterns.includes(p)} onClick={() => set({ patterns: toggle(f.patterns, p) })}>{p}</button>)}
           </div>
@@ -112,9 +113,9 @@ function DatesField({ f, data, patterns, set }: Props) {
 function PriceField({ f, data, ceiling, set }: Props) {
   return (
     <>
-      <PriceGroup f={f} limit={data.watch.max_price_eur} ceiling={ceiling} set={set} />
-      <p className="text-[0.8125rem] text-muted">{f.maxPrice === null ? "Now the limits of the watch apply, also the stricter ones per airport." : "Per trip, out and back, 1 adult."}</p>
-      {f.maxPrice !== null && <button type="button" className="link" onClick={() => set({ maxPrice: null })}>Use the watch limit</button>}
+      <PriceGroup f={f} limit={limitOf(data)} ceiling={ceiling} set={set} />
+      <p className="text-[0.8125rem] text-muted">{f.maxPrice === null ? (limitOf(data) === null ? "World has no price limit: the deal % counts." : "Now the limits of the watch apply, also the stricter ones per airport.") : "Per trip, out and back, 1 adult."}</p>
+      {f.maxPrice !== null && <button type="button" className="link" onClick={() => set({ maxPrice: null })}>{limitOf(data) === null ? "No limit" : "Use the watch limit"}</button>}
     </>
   );
 }
@@ -170,7 +171,7 @@ export function SearchBar(p: Props) {
         <span className="flex size-10 flex-none items-center justify-center rounded-xl bg-accent text-accent-ink"><SearchIcon /></span>
         <span className="min-w-0 flex-1">
           <span className="block truncate font-semibold">{texts.from} → {texts.to}</span>
-          <span className="block truncate text-[0.8125rem] text-muted">{texts.dates} · 1 adult · max {texts.price}</span>
+          <span className="block truncate text-[0.8125rem] text-muted">{texts.dates} · 1 adult · {texts.price === "No limit" ? "any price" : `max ${texts.price}`}</span>
         </span>
       </button>
       <Sheet

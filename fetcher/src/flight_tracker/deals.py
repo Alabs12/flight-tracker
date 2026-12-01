@@ -6,7 +6,9 @@
 
 The prior is a line over the great-circle distance, one per distance band (docs/DECISIONS.md has the
 calibration). The stored median is the exact route's once 7 days of it are known, otherwise the
-destination country's in the same calendar month (15 fares make it count fully).
+destination country's in the same calendar month (15 fares make it count fully). The country's is kept as a
+factor: every fare is divided by the prior of its own distance first, or else Tenerife would make Barcelona
+look cheap and Los Angeles New York.
 """
 
 from __future__ import annotations
@@ -70,10 +72,12 @@ Direction = Literal["out", "back"]
 class Stats:
     """What the database knows about usual prices. Months are calendar months: the same season of any year."""
 
-    leg_country: dict[tuple[str, int, Direction], Sample] = field(default_factory=dict)  # count = fares
-    leg_route: dict[tuple[str, str, int], Sample] = field(default_factory=dict)  # count = days
-    trip_country: dict[tuple[str, int], Sample] = field(default_factory=dict)  # return tickets; count = fares
-    trip_route: dict[tuple[str, int], Sample] = field(default_factory=dict)  # (destination, month); count = days
+    # Country and month: median of price / prior of that fare's distance (one-way: half the prior). count = fares
+    leg_country: dict[tuple[str, int, Direction], Sample] = field(default_factory=dict)
+    trip_country: dict[tuple[str, int], Sample] = field(default_factory=dict)  # return tickets
+    # Exact route and month: median in euros. count = days
+    leg_route: dict[tuple[str, str, int], Sample] = field(default_factory=dict)
+    trip_route: dict[tuple[str, int], Sample] = field(default_factory=dict)  # (destination, month)
 
 
 @dataclass(frozen=True)
@@ -123,12 +127,13 @@ class Engine:
         country, month_out, month_back = self.countries.get(out.dest, ""), trip.out_date.month, trip.ret_date.month
         if trip.kind == "legs":
             s = self.stats
-            by_country = _sum(
-                s.leg_country.get((country, month_out, "out")), s.leg_country.get((self.countries.get(back.origin, ""), month_back, "back"))
-            )
+            there, home = s.leg_country.get((country, month_out, "out")), s.leg_country.get((self.countries.get(back.origin, ""), month_back, "back"))
+            by_country = Sample(prior * (there.median + home.median) / 2, min(there.count, home.count)) if there and home else None
             by_route = _sum(s.leg_route.get((out.origin, out.dest, month_out)), s.leg_route.get((back.origin, back.dest, month_back)))
         else:
-            by_country, by_route = self.stats.trip_country.get((country, month_out)), self.stats.trip_route.get((out.dest, month_out))
+            factor = self.stats.trip_country.get((country, month_out))
+            by_country = Sample(prior * factor.median, factor.count) if factor else None
+            by_route = self.stats.trip_route.get((out.dest, month_out))
         value, weight = blend(prior, by_country, by_route, self.full_fares, self.full_days)
         return max(value, 1.0), weight
 

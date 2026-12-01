@@ -9,9 +9,9 @@ export function SimpleMap({ data, onSelect }: { data: MapData; onSelect: (code: 
   const [shapes, setShapes] = useState<string[]>([]);
   useEffect(() => {
     const abort = new AbortController();
-    fetch("/map-shapes", { signal: abort.signal }).then((r) => r.json()).then(setShapes).catch(() => {});
+    fetch(data.world ? "/map-shapes/world" : "/map-shapes", { signal: abort.signal }).then((r) => r.json()).then(setShapes).catch(() => {});
     return () => abort.abort();
-  }, []);
+  }, [data.world]);
   const inside = data.places.filter((p) => p.flat[0] > 0 && p.flat[0] < 900 && p.flat[1] > 0 && p.flat[1] < 620);
   // Cheapest first; a label that would cover an earlier one is left out (the dot stays).
   const labelled = inside

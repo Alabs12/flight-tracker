@@ -56,6 +56,9 @@ export const AIRLINES: Record<string, string> = {
   FR: "Ryanair", W6: "Wizz Air", U2: "easyJet", VY: "Vueling", V7: "Volotea", TU: "Tunisair", BJ: "Nouvelair",
   EW: "Eurowings", LH: "Lufthansa", LX: "SWISS", AF: "Air France", KL: "KLM", IB: "Iberia", BA: "British Airways",
   PC: "Pegasus", TK: "Turkish", TO: "Transavia", AT: "Royal Air Maroc", A3: "Aegean", DY: "Norwegian", XC: "Corendon",
+  EK: "Emirates", QR: "Qatar Airways", EY: "Etihad", TP: "TAP", SK: "SAS", AY: "Finnair", LO: "LOT", OS: "Austrian", SV: "Saudia", MS: "EgyptAir", ET: "Ethiopian",
+  UA: "United", AA: "American", DL: "Delta", AC: "Air Canada", VS: "Virgin Atlantic", CX: "Cathay Pacific", SQ: "Singapore Airlines", TG: "Thai", CA: "Air China",
+  MU: "China Eastern", CZ: "China Southern", NH: "ANA", JL: "Japan Airlines", KE: "Korean Air", AI: "Air India", UX: "Air Europa", GF: "Gulf Air",
 };
 export const airline = (code: string) => AIRLINES[code] ?? (code || "Airline on booking page");
 
@@ -80,6 +83,15 @@ export function duration(minutes: number | null, estimated = false): string {
   const m = Math.round(minutes % 60);
   return `${estimated ? "~" : ""}${[h && `${h} h`, (m || !h) && `${m} min`].filter(Boolean).join(" ").replaceAll(" ", "\u00a0")}`;
 }
+
+/** "~900 €": an estimate, so rounded. */
+export const usually = (value: number) => {
+  const step = value < 300 ? 5 : 10;
+  return `~${euroShort(Math.round(value / step) * step)}`;
+};
+/** "−45 %". Nothing when it is not cheaper than usual. */
+export const dealText = (pct: number | null) => (pct !== null && Math.round(pct) >= 1 ? `−${Math.round(pct)}\u00a0%` : "");
+export const DEAL_LABELS = { "": "", deal: "deal", mistake: "possible mistake fare" } as const;
 
 /** "0.5 day off", "No day off". */
 export function daysOff(days: number, estimated = false): string {

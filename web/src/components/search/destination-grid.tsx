@@ -1,17 +1,19 @@
 "use client";
 
-import { euroShort, tripDates } from "@/lib/format";
+import { DEAL_LABELS, dealText, euroShort, tripDates, usually } from "@/lib/format";
 import type { Destination } from "@/lib/search";
 import { cityOf, type Airports } from "./common";
 
-/** "Everywhere": one card per destination, cheapest first. */
+/** "Everywhere": one card per destination, cheapest or best deal first. */
 export function DestinationGrid({ places, airports, limit, onSelect, onMore }: { places: Destination[]; airports: Airports; limit: number; onSelect: (code: string) => void; onMore: () => void }) {
   return (
     <>
       <ul className="grid gap-3 min-[560px]:grid-cols-2 min-[1180px]:grid-cols-3">
         {places.slice(0, limit).map((p) => {
           const t = p.best.trip;
-          const stops = t.stops === 0 ? "Direct" : t.stops === 1 ? "1 stop" : `${t.stops} stops`;
+          const deal = dealText(t.deal_pct);
+          const label = DEAL_LABELS[t.deal_label];
+          const stops = t.stops < 0 ? "Price" : t.stops === 0 ? "Direct" : t.stops === 1 ? "1 stop" : `${t.stops} stops`;
           return (
             <li key={p.code}>
               <button type="button" className="card card-hover flex size-full flex-col p-4 text-left" onClick={() => onSelect(p.code)}>
@@ -23,6 +25,7 @@ export function DestinationGrid({ places, airports, limit, onSelect, onMore }: {
                   <span className="flex-none text-right">
                     <span className="block text-xs text-muted">from</span>
                     <span className={`block text-xl font-bold leading-6 ${p.under ? "text-good" : ""}`}>{euroShort(t.total)}</span>
+                    {deal && <span className={`block text-[0.8125rem] font-semibold ${label ? "text-good" : "text-muted"}`}>{deal}</span>}
                   </span>
                 </span>
                 <span className="mt-4 block w-full border-t border-line pt-3 text-[0.8125rem]">
@@ -31,7 +34,7 @@ export function DestinationGrid({ places, airports, limit, onSelect, onMore }: {
                     {stops} from {t.origin}{p.best.separate && ", separate tickets"}
                     {t.stops > 0 && p.direct !== null && `, direct from ${euroShort(p.direct)}`}
                   </span>
-                  <span className="block text-muted">{p.n} trip{p.n === 1 ? "" : "s"}</span>
+                  <span className="block text-muted">{[t.expected !== null && `usually ${usually(t.expected)}`, label, `${p.n} trip${p.n === 1 ? "" : "s"}`].filter(Boolean).join(", ")}</span>
                 </span>
               </button>
             </li>

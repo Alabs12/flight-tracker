@@ -10,7 +10,7 @@ const WAIT_MS = 250; // while filters move, nothing is asked
 /** Price history of the fares on screen. Every fare is asked once. undefined = not here (yet). */
 export function useHistory(ids: number[]): (id: number) => Point[] | undefined {
   const [, bump] = useState(0);
-  const key = [...new Set(ids)].sort((a, b) => a - b).join();
+  const key = [...new Set(ids.filter((id) => id > 0))].sort((a, b) => a - b).join();
   useEffect(() => {
     const missing = key ? key.split(",").map(Number).filter((id) => !known.has(id)) : [];
     if (!missing.length) return;
@@ -34,5 +34,5 @@ export function useHistory(ids: number[]): (id: number) => Point[] | undefined {
       abort.abort();
     };
   }, [key]);
-  return (id) => known.get(id);
+  return (id) => (id > 0 ? known.get(id) : []); // a sweep price has no flight history
 }

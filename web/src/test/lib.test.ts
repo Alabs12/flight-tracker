@@ -2,12 +2,12 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { cleanUrl } from "@/lib/db";
 import { addDays, monthGrids, todayBerlin, weekday, weekendOf } from "@/lib/dates";
 import { parseFilters } from "@/lib/filters";
-import { asOf, count, dayRange, daysOff, duration, euro, euroShort, minuteClock, priceChange, sourceList, tripDates, vacation } from "@/lib/format";
+import { asOf, count, dayRange, dealText, daysOff, duration, euro, euroShort, minuteClock, priceChange, sourceList, tripDates, usually, vacation } from "@/lib/format";
 import { combine, heatStep, mergeSeries } from "@/lib/history";
 import { billedMinutes, monthEstimate } from "@/lib/minutes";
 import { createToken, hashPassword, readToken, safeEqual, verifyPassword } from "@/lib/session";
 import { parseSetting, settingOn, SETTINGS, SOURCES } from "@/lib/settings";
-import { newWatch, watchSchema } from "@/lib/watch-schema";
+import { bandNights, DEFAULT_BANDS, newWatch, watchPath, watchSchema } from "@/lib/watch-schema";
 
 beforeAll(() => {
   process.env.AUTH_SECRET = "x".repeat(40);
@@ -135,7 +135,7 @@ describe("settings", () => {
     expect(shares.reduce((a, b) => a + b, 0)).toBeCloseTo(1);
   });
   it("rejects bad ones", () => {
-    for (const [key, value] of [["run_budget_seconds", "5000"], ["alert_top_n", ""], ["half_day_return_arrival", "25:00"], ["hubs", "LONDON"], ["disabled_sources", "easyjet"], ["neon_guard", "maybe"], ["neon_compute_cu", "0"],
+    for (const [key, value] of [["run_budget_seconds", "5000"], ["alert_group_eur", ""], ["deal_prior", '{"base":[1,2]}'], ["deal_prior", '{"borders_km":[6000,2500]}'], ["deal_penalties", '{"vacation_day":-1}'], ["deal_penalties", '{"rain":5}'], ["half_day_return_arrival", "25:00"], ["hubs", "LONDON"], ["disabled_sources", "easyjet"], ["neon_guard", "maybe"], ["neon_compute_cu", "0"],
       ["pacing_seconds", '{"google":[0,0]}'], ["max_requests", '{"easyjet":1}'], ["max_requests", "[]"], ["max_requests", "{"]] as const)
       expect(() => parseSetting(def(key), value), `${key}=${value}`).toThrow();
   });
@@ -208,5 +208,40 @@ describe("map filter", () => {
   it("reads the chosen place and nothing else", () => {
     expect(parseFilters({ place: "BCN" }).place).toBe("BCN");
     expect([parseFilters({ place: "bcn' OR 1" }).place, parseFilters({}).place]).toEqual([null, null]);
+  });
+});
+
+describe("world watches", () => {
+  const world = newWatch("world");
+  const valid = (over: object) => watchSchema.safeParse({ ...world, ...over }).success;
+  it("come with three bands and no price limit", () => {
+    expect(watchSchema.safeParse(world).success).toBe(true);
+    expect(world.bands.map((b) => [b.to_km, b.max_stops, b.penalise])).toEqual([[2500, 1, true], [6000, 1, true], [null, 2, false]]);
+    expect([world.max_price_eur, world.far_origins, world.date_from]).toEqual([10_000, [], null]);
+    expect([watchPath("world", 3), watchPath("explore", 2), watchPath("tunisia", 1)]).toEqual(["/explore?trip=world&watch=3", "/explore?watch=2", "/tunisia?watch=1"]);
+  });
+  it("derive the nights of the far band from its vacation days (same numbers as the fetcher)", () => {
+    expect(DEFAULT_BANDS.map(bandNights)).toEqual([[2, 4], [4, 9], [7, 14]]);
+    expect(bandNights({ nights_min: null, nights_max: null, vac_min: 10, vac_max: 10 })).toEqual([12, 18]);
+    expect(bandNights({ nights_min: 10, nights_max: 12, vac_min: 5, vac_max: 8 })).toEqual([10, 12]);
+  });
+  it("are checked", () => {
+    const bands = (change: (b: typeof DEFAULT_BANDS) => void) => {
+      const copy = structuredClone(DEFAULT_BANDS);
+      change(copy);
+      return valid({ bands: copy });
+    };
+    expect(valid({ bands: [] })).toBe(false);
+    expect(valid({ date_from: "2027-01-01" })).toBe(false); // always the full look-ahead
+    expect(bands((b) => void (b[2].vac_min = 9))).toBe(false); // 9 to 8 days
+    expect(bands((b) => void (b[1].to_km = 2000))).toBe(false); // below the first border
+    expect(bands((b) => void (b[2].to_km = 9000))).toBe(false); // the last band has no end
+    expect(bands((b) => void (b[2].vac_max = 8.3))).toBe(false);
+    expect(bands((b) => void Object.assign(b[2], { vac_min: 6, vac_max: 10.5, nights_min: 9, nights_max: 16 }))).toBe(true);
+  });
+  it("write deals like the app does", () => {
+    const plain = (x: string) => x.replaceAll("\u00a0", " ");
+    expect([62.3, 299, 304, 1034.9].map((v) => plain(usually(v)))).toEqual(["~60 €", "~300 €", "~300 €", "~1.030 €"]);
+    expect([45.3, 0.4, -10, null].map((v) => plain(dealText(v)))).toEqual(["−45 %", "", "", ""]);
   });
 });

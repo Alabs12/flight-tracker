@@ -8,7 +8,7 @@ import type { Airport, Fare, Trip, Watch } from "./types";
 const watchColumns = () => sql()`
   id, name, mode, origins, dests, date_from::text, date_to::text, nights_min, nights_max, patterns,
   max_vacation_days::float8, max_price_eur::float8, max_price_by_origin, max_stops, max_stopover_hours,
-  interesting_dests, alerts_enabled, active`;
+  interesting_dests, bands, far_origins, alert_below_eur::float8, alerts_enabled, active`;
 
 export async function getWatches(userId: number, mode?: Watch["mode"]): Promise<Watch[]> {
   return sql()<Watch[]>`
@@ -37,7 +37,8 @@ const tripColumns = () => sql()`
   t.trip_key, t.vacation_days::float8, t.vacation_estimated, t.origin, t.dest_in, t.dest_out, t.return_to,
   t.out_date::text, t.ret_date::text, t.nights, t.pattern, t.total_eur::float8 AS total,
   t.max_allowed_eur::float8 AS max_allowed, t.open_jaw, t.self_transfer, t.stops,
-  t.out_fare_ids::int[] AS out_ids, t.ret_fare_ids::int[] AS ret_ids, t.warnings`;
+  t.out_fare_ids::int[] AS out_ids, t.ret_fare_ids::int[] AS ret_ids, t.warnings,
+  t.kind, t.band, t.offer, t.expected_eur::float8 AS expected, t.deal_pct::float8, t.deal_score::float8, t.deal_label`;
 
 /** Every upcoming trip of a watch (at most max_cached_trips, 6000). The page filters them itself. */
 export async function getTrips(watchId: number): Promise<SearchTrip[]> {
@@ -61,6 +62,7 @@ export async function getFares(ids: number[]): Promise<Record<number, Fare>> {
   const rows = await sql()<Fare[]>`
     SELECT id::int, origin, dest, dep_date::text, dep_time::text, dep_not_before::text, arr_date::text, arr_time::text,
            arr_estimated, carrier, flight_no, stops, via, separate_tickets, price_eur::float8 AS price, bag_label, source, booking_url, last_seen,
+           bundle IS NOT NULL AS bundle, duration_min,
            (SELECT COALESCE(jsonb_agg(jsonb_build_object('source', s.source, 'price', s.price) ORDER BY s.price, s.source), '[]')
             FROM (SELECT g.source, min(g.price_eur)::float8 AS price FROM fares g
                   WHERE g.active AND (g.id = f.id OR g.group_id = f.group_id) GROUP BY g.source) s) AS sources

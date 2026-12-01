@@ -8,7 +8,7 @@ import type { DayPrice } from "@/lib/search";
 import { Left, Right } from "../icons";
 
 /** Cheapest price per departure day or weekend, the cheapest fifth in green. A second click shows all again. */
-export function PriceStrip({ prices, by, selected, onSelect }: { prices: DayPrice[]; by: "day" | "week"; selected: string | null; onSelect: (date: string | null) => void }) {
+export function PriceStrip({ prices, by, all, selected, onSelect }: { prices: DayPrice[]; by: "day" | "week"; /** name of the first cell */ all?: string; selected: string | null; onSelect: (date: string | null) => void }) {
   const track = useRef<HTMLDivElement>(null);
   const sorted = prices.map((p) => p.price).sort((a, b) => a - b);
 
@@ -25,7 +25,7 @@ export function PriceStrip({ prices, by, selected, onSelect }: { prices: DayPric
       <button type="button" className="icon-btn hidden min-[1024px]:inline-flex" aria-label="Earlier dates" onClick={() => move(-1)}><Left /></button>
       <div ref={track} className="no-scrollbar relative flex min-w-0 flex-1 snap-x gap-1 overflow-x-auto">
         <button type="button" className="strip-cell" aria-pressed={selected === null} onClick={() => onSelect(null)}>
-          <span className="text-[0.8125rem] text-muted">{by === "day" ? "All dates" : "All weekends"}</span>
+          <span className="text-[0.8125rem] text-muted">{all ?? (by === "day" ? "All dates" : "All weekends")}</span>
           <span className="text-[0.9375rem] font-bold">{euroShort(sorted[0])}</span>
         </button>
         {prices.map((p) => {

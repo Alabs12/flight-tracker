@@ -16,7 +16,7 @@ import psycopg
 from psycopg.rows import dict_row
 
 from .config import REPO_ROOT, AppConfig
-from .deals import Sample, Stats
+from .deals import Prior, Sample, Stats
 from .models import AirportInfo, Fare, Offer, OriginTimes, Route, Station, Watch
 from .redact import redact
 from .sources.kiwi import booking_url
@@ -578,20 +578,34 @@ def load_world_dests(conn: Conn) -> dict[str, list[str]]:
     return out
 
 
-def deal_stats(conn: Conn, homes: Sequence[str], now: datetime) -> Stats:
+_KM = """12742 * asin(sqrt(sin(radians(d.lat - o.lat) / 2) ^ 2
+         + cos(radians(o.lat)) * cos(radians(d.lat)) * sin(radians(d.lon - o.lon) / 2) ^ 2))"""
+
+
+def _prior_sql(prior: Prior) -> str:
+    """The distance prior as an expression over `km`. Numbers only, from a validated model."""
+    (b1, b2), base, rate = prior.borders_km, prior.base, prior.per_km
+    return (
+        f"GREATEST(CASE WHEN km < {b1:f} THEN {base[0]:f} + {rate[0]:f} * km WHEN km < {b2:f} THEN {base[1]:f} + {rate[1]:f} * km "
+        f"ELSE {base[2]:f} + {rate[2]:f} * km END, 10)"
+    )
+
+
+def deal_stats(conn: Conn, homes: Sequence[str], prior: Prior, now: datetime) -> Stats:
     """Usual prices for the deal engine. Aggregated on the server: a few thousand small rows."""
     stats = Stats()
+    usual = _prior_sql(prior)
     for direction, home, away in (("out", "origin", "dest"), ("back", "dest", "origin")):
         for r in conn.execute(
-            f"""SELECT a.country_code AS cc, extract(month FROM f.dep_date)::int AS m,
-                       percentile_cont(0.5) WITHIN GROUP (ORDER BY f.price) AS median, count(*) AS n
-                FROM (SELECT {away} AS away, dep_date, min(price_eur) AS price FROM fares
-                      WHERE bundle IS NULL AND {home} = ANY(%s) AND last_seen > %s::timestamptz - interval '60 days'
-                      GROUP BY {away}, dep_date, COALESCE(group_id, id)) f
-                JOIN airports a ON a.iata = f.away GROUP BY 1, 2""",
+            f"""SELECT cc, m, percentile_cont(0.5) WITHIN GROUP (ORDER BY price / ({usual} / 2)) AS factor, count(*) AS n
+                FROM (SELECT d.country_code AS cc, extract(month FROM f.dep_date)::int AS m, f.price::float8 AS price, {_KM} AS km
+                      FROM (SELECT {home} AS home, {away} AS away, dep_date, min(price_eur) AS price FROM fares
+                            WHERE bundle IS NULL AND {home} = ANY(%s) AND last_seen > %s::timestamptz - interval '60 days'
+                            GROUP BY {home}, {away}, dep_date, COALESCE(group_id, id)) f
+                      JOIN airports o ON o.iata = f.home JOIN airports d ON d.iata = f.away) x GROUP BY 1, 2""",
             (list(homes), now),
         ):
-            stats.leg_country[r["cc"], r["m"], direction] = Sample(float(r["median"]), r["n"])  # type: ignore[index]
+            stats.leg_country[r["cc"], r["m"], direction] = Sample(float(r["factor"]), r["n"])  # type: ignore[index]
     for r in conn.execute(
         """SELECT origin, dest, extract(month FROM dep_month)::int AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY median_price) AS median,
                   count(DISTINCT day) AS n
@@ -600,11 +614,13 @@ def deal_stats(conn: Conn, homes: Sequence[str], now: datetime) -> Stats:
     ):
         stats.leg_route[r["origin"], r["dest"], r["m"]] = Sample(float(r["median"]), r["n"])
     for r in conn.execute(
-        """SELECT a.country_code AS cc, extract(month FROM o.dep_date)::int AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY o.price_eur) AS median, count(*) AS n
-           FROM city_offers o JOIN airports a ON a.iata = o.dest WHERE o.seen_at > %s::timestamptz - interval '30 days' GROUP BY 1, 2""",
+        f"""SELECT cc, m, percentile_cont(0.5) WITHIN GROUP (ORDER BY price / {usual}) AS factor, count(*) AS n
+            FROM (SELECT d.country_code AS cc, extract(month FROM f.dep_date)::int AS m, f.price_eur::float8 AS price, {_KM} AS km
+                  FROM city_offers f JOIN airports o ON o.iata = f.origin JOIN airports d ON d.iata = f.dest
+                  WHERE f.seen_at > %s::timestamptz - interval '30 days') x GROUP BY 1, 2""",
         (now,),
     ):
-        stats.trip_country[r["cc"], r["m"]] = Sample(float(r["median"]), r["n"])
+        stats.trip_country[r["cc"], r["m"]] = Sample(float(r["factor"]), r["n"])
     for r in conn.execute(
         """SELECT dest, extract(month FROM dep_month)::int AS m, percentile_cont(0.5) WITHIN GROUP (ORDER BY median_price) AS median, count(DISTINCT day) AS n
            FROM city_month_daily WHERE day > %s::date - 400 GROUP BY 1, 2""",
@@ -626,8 +642,9 @@ def calibration_points(conn: Conn, homes: Sequence[str]) -> list[tuple[float, fl
                UNION ALL
                SELECT min(origin), dest, percentile_cont(0.5) WITHIN GROUP (ORDER BY price_eur) FROM city_offers GROUP BY dest, date_trunc('month', dep_date)
            )
-           SELECT 12742 * asin(sqrt(sin(radians(d.lat - o.lat) / 2) ^ 2
-                  + cos(radians(o.lat)) * cos(radians(d.lat)) * sin(radians(d.lon - o.lon) / 2) ^ 2)) AS km, p.p
+           SELECT """
+        + _KM
+        + """ AS km, p.p
            FROM points p JOIN airports o ON o.iata = p.origin JOIN airports d ON d.iata = p.dest""",
         {"h": list(homes)},
     )

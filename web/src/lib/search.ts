@@ -3,7 +3,7 @@ import { weekendOf } from "./dates";
 import type { Filters, Sort, TimeRange } from "./filters";
 import type { Fare, Trip } from "./types";
 
-export type SearchFare = Omit<Fare, "last_seen"> & { last_seen: number; minutes: number | null; minutes_estimated: boolean };
+export type SearchFare = Omit<Fare, "last_seen"> & { last_seen: number; minutes: number | null; minutes_estimated: boolean; /** of a sweep: flights and stops not known */ offer?: boolean };
 export type SearchTrip = Omit<Trip, "watch_id">;
 
 export type Stop = { code: string; /** minutes on the ground, when known */ wait: number | null; /** new ticket, bags and check-in again */ transfer: boolean };
@@ -15,6 +15,8 @@ export type Journey = {
   minutes: number | null;
   estimated: boolean;
   stops: Stop[];
+  /** Only date and departure are known. */
+  unknown: boolean;
 };
 
 /** One result. */
@@ -69,6 +71,7 @@ export function buildJourney(legs: SearchFare[]): Journey | null {
     minutes,
     estimated,
     stops,
+    unknown: legs.some((l) => l.offer),
   };
 }
 
@@ -145,8 +148,10 @@ export const applyFilters = (rows: Row[], f: Filters, countryOf: CountryOf, skip
 // --- sorting ------------------------------------------------------------------------------------------
 
 const byPrice = (a: Row, b: Row) => a.trip.total - b.trip.total || a.trip.vacation_days - b.trip.vacation_days || a.trip.out_date.localeCompare(b.trip.out_date) || a.id.localeCompare(b.id);
+const dealScore = (r: Row) => r.trip.deal_score ?? -Infinity;
 const ORDER: Record<Sort, (a: Row, b: Row) => number> = {
   cheapest: byPrice,
+  deal: (a, b) => (dealScore(a) === dealScore(b) ? 0 : dealScore(b) - dealScore(a)) || byPrice(a, b),
   best: (a, b) => a.score - b.score || byPrice(a, b),
   fastest: (a, b) => (a.minutes ?? Infinity) - (b.minutes ?? Infinity) || byPrice(a, b),
 };
@@ -157,7 +162,7 @@ export const sortRows = (rows: Row[], sort: Sort) => rows.toSorted(ORDER[sort]);
 /** First row of every sort order, for the tabs. */
 export function sortTops(rows: Row[]): Record<Sort, Row | null> {
   const top = (sort: Sort) => rows.reduce<Row | null>((best, r) => (best === null || ORDER[sort](r, best) < 0 ? r : best), null);
-  return { cheapest: top("cheapest"), best: top("best"), fastest: top("fastest") };
+  return { cheapest: top("cheapest"), best: top("best"), fastest: top("fastest"), deal: top("deal") };
 }
 
 /** Weekends in calendar order; inside each one the chosen order stays. */
@@ -216,17 +221,19 @@ export function datePrices(rows: Row[], f: Filters, countryOf: CountryOf, by: "d
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** `under`: under the watch's limit; in a World watch, which has none, a deal. */
 export type Destination = { code: string; best: Row; n: number; under: boolean; direct: number | null };
 
-/** Cheapest trip per destination: also those above the limit, unless a max price is set. */
+/** Best trip per destination (cheapest, or best deal): also those above the limit, unless a max price is set. */
 export function destinations(rows: Row[], f: Filters, countryOf: CountryOf): Destination[] {
+  const order = f.sort === "deal" ? ORDER.deal : byPrice;
   const found = new Map<string, Destination>();
   for (const r of applyFilters(rows, f, countryOf, f.maxPrice === null ? ["place", "price"] : ["place"])) {
     const d = found.get(r.trip.dest_in);
     const direct = r.trip.stops === 0 ? r.trip.total : Infinity;
-    const best = d && byPrice(d.best, r) <= 0 ? d.best : r;
+    const best = d && order(d.best, r) <= 0 ? d.best : r;
     const cheapestDirect = Math.min(d?.direct ?? Infinity, direct);
-    found.set(r.trip.dest_in, { code: r.trip.dest_in, best, n: (d?.n ?? 0) + 1, under: best.trip.total <= best.trip.max_allowed, direct: Number.isFinite(cheapestDirect) ? cheapestDirect : null });
+    found.set(r.trip.dest_in, { code: r.trip.dest_in, best, n: (d?.n ?? 0) + 1, under: f.trip === "world" ? best.trip.deal_label !== "" : best.trip.total <= best.trip.max_allowed, direct: Number.isFinite(cheapestDirect) ? cheapestDirect : null });
   }
-  return [...found.values()].sort((a, b) => byPrice(a.best, b.best));
+  return [...found.values()].sort((a, b) => order(a.best, b.best));
 }

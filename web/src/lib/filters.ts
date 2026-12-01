@@ -1,11 +1,15 @@
 export type Search = Record<string, string | string[] | undefined>;
-export type Sort = "cheapest" | "best" | "fastest";
-export const SORTS: Sort[] = ["cheapest", "best", "fastest"];
+export type Sort = "cheapest" | "best" | "fastest" | "deal";
+export const SORTS: Sort[] = ["cheapest", "best", "fastest", "deal"];
+/** Explore: weekends, or anywhere in the world. */
+export type TripLength = "weekend" | "world";
+export const defaultSort = (trip: TripLength): Sort => (trip === "world" ? "deal" : "cheapest");
 /** Minutes after midnight. */
 export type TimeRange = [number, number];
 export const DAY_MINUTES = 1440;
 
 export type Filters = {
+  trip: TripLength;
   watch: number | null;
   origins: string[];
   dests: string[];
@@ -61,7 +65,9 @@ const times = (value: string | string[] | undefined): TimeRange | null => {
 
 export function parseFilters(search: Search): Filters {
   const sort = one(search.sort) as Sort;
+  const trip: TripLength = one(search.trip) === "world" ? "world" : "weekend";
   return {
+    trip,
     watch: num(search.watch, 1, 1e9),
     origins: list(search.origin, /^[A-Z]{3}$/),
     dests: list(search.dest, /^[A-Z]{3}$/),
@@ -83,7 +89,7 @@ export function parseFilters(search: Search): Filters {
     map: one(search.map) === "1" || one(search.view) === "map" ? true : one(search.map) === "0" ? false : null,
     calendar: one(search.cal) === "1",
     place: list(search.place, /^[A-Z]{3}$/)[0] ?? null,
-    sort: SORTS.includes(sort) ? sort : "cheapest",
+    sort: SORTS.includes(sort) ? sort : defaultSort(trip),
   };
 }
 
@@ -92,6 +98,7 @@ export function filterQuery(f: Filters): string {
   const p = new URLSearchParams();
   const all = (key: string, values: (string | number)[]) => values.forEach((v) => p.append(key, String(v)));
   const some = (key: string, value: string | number | null) => value !== null && p.set(key, String(value));
+  if (f.trip === "world") p.set("trip", "world");
   some("watch", f.watch);
   all("origin", f.origins);
   all("dest", f.dests);
@@ -113,12 +120,12 @@ export function filterQuery(f: Filters): string {
   if (f.view === "trips") p.set("view", "trips");
   if (f.map !== null) p.set("map", f.map ? "1" : "0");
   if (f.calendar) p.set("cal", "1");
-  if (f.sort !== "cheapest") p.set("sort", f.sort);
+  if (f.sort !== defaultSort(f.trip)) p.set("sort", f.sort);
   const text = p.toString();
   return text && `?${text}`;
 }
 
-/** Everything that narrows the results; view, map, calendar, sort and grouping stay. */
+/** Everything that narrows the results; trip length, view, map, calendar, sort and grouping stay. */
 export const CLEARED: Partial<Filters> = {
   origins: [], dests: [], countries: [], patterns: [], nightsMin: null, nightsMax: null, maxVacation: null, maxPrice: null, date: null, week: null,
   stops: [], airlines: [], departure: null, return: null, selfTransfer: true, place: null,
