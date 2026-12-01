@@ -159,3 +159,10 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
     departure, so details ask two nights shorter as well.
 67. **World list:** best 3 trips per destination, band and month, at most 4,000, every destination at least once. No price limit is stored as 10,000.
 
+## Worker retries (2026-12-01)
+
+68. **Between two regular runs** the worker tries a source again: *busy in another run* every 5 minutes up to 6 times, *circuit opened on Throttled* once
+    after 20 minutes. Each look only tests the lock; a run (of the freed sources alone, with its own request caps) starts when it is free. Retries
+    do not move the schedule, a regular run replaces open ones, and `--once` does none. A blocked source (403) is not retried. Only
+    the laptop worker does this; GitHub runs every hour anyway. Looks at a lock are not in the Neon estimate: at most 6 per interval and source,
+    while another run keeps the database awake most of that time. A retry that fails counts for the "failed 3 runs in a row" message.

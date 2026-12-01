@@ -17,8 +17,9 @@ from test_pipeline import ENV, FakeTelegram, one, runner
 from flight_tracker import db
 from flight_tracker.config import Env
 from flight_tracker.db import direct_url
+from flight_tracker.http import SourceBlocked, Throttled
 from flight_tracker.replay import ReplayTransport, answer_kiwi
-from flight_tracker.runner import Runner, time_slots
+from flight_tracker.runner import Runner, RunResult, time_slots
 from flight_tracker.sources.kiwi import KiwiSource
 from flight_tracker.worker import Worker, WorkerConfig
 
@@ -391,7 +392,7 @@ def test_worker_survives_a_missing_database_and_retries_soon():
 def test_worker_waits_first_when_told_so(monkeypatch):
     clock, at = Clock(), []
     w = Worker(WorkerConfig("w", ("kiwi",), 60, False), env_for("w"), stop=clock, clock=clock, max_runs=1)
-    monkeypatch.setattr(w, "run_once", lambda: at.append(clock.now) or True)
+    monkeypatch.setattr(w, "run_once", lambda: at.append(clock.now) or RunResult())
     w.loop()
     assert at == [3600]
 
@@ -431,6 +432,166 @@ def test_database_loss_fails_the_run_instead_of_hammering_on(conn, monkeypatch):
     with pytest.raises(psycopg.OperationalError):
         Runner(conn, ENV, now=NOW, transport=worker_fixtures(), telegram=FakeTelegram(), sleep=lambda _s: None).run()
     assert len(calls) == 1
+
+
+# --- retries between regular runs --------------------------------------------------------------------
+
+
+class Script(Worker):
+    """Runs, locks and time without a database: `results` are the answers of the runs, `locked` says when a lock is taken."""
+
+    def __init__(self, clock, results, locked=lambda _name, _now: False, sources=("google", "kiwi"), interval=90, max_runs=2):
+        super().__init__(WorkerConfig("w", sources, interval, True), env_for("w"), stop=clock, clock=clock, max_runs=max_runs)
+        self.answers, self.locked = list(results), locked
+        self.ran: list[tuple[float, tuple[str, ...]]] = []  # (minute, sources)
+        self.probed: list[tuple[float, str]] = []
+
+    def run_once(self, sources=None):
+        self.ran.append((self.clock() / 60, tuple(sources or ("all",))))
+        return self.answers.pop(0) if self.answers else RunResult()
+
+    def _free(self, names):
+        self.probed += [(self.clock() / 60, n) for n in names]
+        return {n for n in names if not self.locked(n, self.clock() / 60)}
+
+
+def test_busy_source_is_tried_every_5_minutes_until_free_then_run_alone(caplog):
+    caplog.set_level("INFO")
+    w = Script(Clock(), [RunResult(busy=["kiwi"])], locked=lambda _n, now: now < 13)
+    w.loop()
+    assert w.probed == [(5, "kiwi"), (10, "kiwi"), (15, "kiwi")]
+    assert w.ran == [(0, ("all",)), (15, ("kiwi",)), (90, ("all",))]  # the regular schedule does not move
+    lines = [r.message for r in caplog.records if r.message.startswith("retry")]
+    assert lines == [f"retry kiwi: busy, attempt {n} of 6 in 5 min" for n in (1, 2, 3)] + ["retry kiwi: running now"]
+
+
+def test_busy_source_is_given_up_after_30_minutes_until_the_next_regular_run(caplog):
+    caplog.set_level("INFO")
+    w = Script(Clock(), [RunResult(busy=["kiwi"]), RunResult(busy=["kiwi"])], locked=lambda *_a: True, max_runs=3)
+    w.loop()
+    assert [m for m, _ in w.probed] == [5, 10, 15, 20, 25, 30, 95, 100, 105, 110, 115, 120]  # a fresh window after each regular run
+    assert [m for m, _ in w.ran] == [0, 90, 180]
+    assert sum("gave up after 30 min" in r.message for r in caplog.records) == 2
+
+
+def test_lock_taken_between_the_look_and_the_run_counts_as_an_attempt():
+    w = Script(Clock(), [RunResult(busy=["kiwi"])] + [RunResult(busy=["kiwi"])] * 6)
+    w.loop()
+    assert [m for m, _ in w.ran] == [0, 5, 10, 15, 20, 25, 30, 90]
+
+
+def test_sources_freed_together_share_one_run():
+    w = Script(Clock(), [RunResult(busy=["google", "kiwi"])], locked=lambda n, now: n == "google" and now < 8)
+    w.loop()
+    assert w.ran == [(0, ("all",)), (5, ("kiwi",)), (10, ("google",)), (90, ("all",))]
+    w = Script(Clock(), [RunResult(busy=["google", "kiwi"])])
+    w.loop()
+    assert w.ran[1] == (5, ("google", "kiwi"))
+
+
+def test_throttled_source_gets_one_more_try_after_20_minutes(caplog):
+    caplog.set_level("INFO")
+    w = Script(Clock(), [RunResult(throttled=["google"]), RunResult(throttled=["google"]), RunResult(throttled=["google"])], max_runs=3)
+    w.loop()
+    assert w.ran == [(0, ("all",)), (20, ("google",)), (90, ("all",)), (110, ("google",)), (180, ("all",))]  # once per regular run
+    lines = [r.message for r in caplog.records if r.message.startswith("retry")]
+    assert lines[:3] == [
+        "retry google: throttled, one more try in 20 min",
+        "retry google: running now",
+        "retry google: throttled again, waiting for the next regular run",
+    ]
+
+
+def test_busy_then_throttled_and_throttled_then_busy():
+    w = Script(Clock(), [RunResult(busy=["google"]), RunResult(throttled=["google"])])
+    w.loop()
+    assert w.ran == [(0, ("all",)), (5, ("google",)), (25, ("google",)), (90, ("all",))]
+    w = Script(Clock(), [RunResult(throttled=["google"])], locked=lambda _n, now: now < 22)
+    w.loop()
+    assert w.ran == [(0, ("all",)), (25, ("google",)), (90, ("all",))]
+
+
+def test_regular_run_replaces_open_retries():
+    w = Script(Clock(), [RunResult(throttled=["google"], busy=["kiwi"])], locked=lambda *_a: True, interval=15)
+    w.loop()
+    assert [m for m, _ in w.probed] == [5, 10] and w.ran == [(0, ("all",)), (15, ("all",))]
+    assert w.retries == {}
+
+
+def test_failed_retry_is_dropped_and_a_stop_ends_the_waiting():
+    w = Script(Clock(), [RunResult(busy=["kiwi"]), None])
+    w.loop()
+    assert [m for m, _ in w.ran] == [0, 5, 90]
+    clock = Clock()
+    w = Script(clock, [RunResult(busy=["kiwi"])], locked=lambda *_a: clock.set() or False)
+    w.loop()
+    assert [m for m, _ in w.ran] == [0]  # stopped while looking at the lock
+
+
+def test_once_does_not_wait_for_retries():
+    w = Script(Clock(), [RunResult(busy=["kiwi"])], max_runs=1)
+    w.loop()
+    assert w.probed == [] and len(w.ran) == 1
+
+
+def test_looking_at_a_lock_neither_holds_it_nor_needs_the_database(conn, caplog):
+    w = Worker(WorkerConfig("w", ("google", "kiwi"), 90, True), env_for("w", TEST_DB))
+    with db.connect(TEST_DB) as other:
+        assert db.try_lock(other, "source:kiwi")
+        assert w._free(["google", "kiwi"]) == {"google"}
+    assert w._free(["google", "kiwi"]) == {"google", "kiwi"}
+    assert db.try_lock(conn, "source:kiwi") and db.try_lock(conn, "source:google")
+    gone = Worker(WorkerConfig("w", ("kiwi",), 90, True), env_for("w", "postgresql://x:x@127.0.0.1:9/none_test"))
+    assert gone._free(["kiwi"]) == set()
+    assert "retry kiwi: no database connection" in caplog.text
+
+
+def test_worker_runs_the_busy_source_once_the_lock_is_free(conn):
+    """The whole way with a real lock: Kiwi is held by another run for 12 minutes."""
+    options = {"now": NOW, "transport": worker_fixtures(), "telegram": FakeTelegram(), "sleep": lambda _s: None}
+    clock = Clock()
+    with db.connect(TEST_DB) as other:
+        assert db.try_lock(other, "source:kiwi")
+
+        class Releasing(Worker):
+            def _free(self, names):
+                if clock.now >= 12 * 60:
+                    db.unlock(other, "source:kiwi")
+                return super()._free(names)
+
+        Releasing(
+            WorkerConfig("w", ("kiwi", "volotea"), 90, True), env_for("w", TEST_DB), stop=clock, clock=clock, max_runs=2, runner_options=options
+        ).loop()
+    runs = conn.execute("SELECT source, status, tasks_done FROM runs WHERE source <> 'total' ORDER BY id").fetchall()
+    assert [(r["source"], r["status"] != "skipped") for r in runs[:3]] == [("kiwi", False), ("volotea", True), ("kiwi", True)]
+    w = conn.execute("SELECT sources FROM workers").fetchone()
+    assert w["sources"] == ["kiwi", "volotea"]
+
+
+def test_retry_run_announces_all_sources_of_the_worker(conn):
+    runner(conn, transport=worker_fixtures(), only=["volotea"], announce=("kiwi", "volotea"), env=env_for("w")).run()
+    assert one(conn, "SELECT sources FROM workers WHERE name = 'w'") == ["kiwi", "volotea"]
+    assert one(conn, "SELECT count(*) FROM runs WHERE source = 'kiwi'") == 0
+
+
+@pytest.mark.parametrize(("error", "expected"), [(Throttled("calendar error [13]"), ["google"]), (SourceBlocked("403"), [])])
+def test_run_tells_which_sources_were_throttled(conn, monkeypatch, error, expected):
+    from flight_tracker.sources.google_flights import GoogleFlightsSource
+
+    def refuse(*_a, **_k):
+        raise error
+
+    monkeypatch.setattr(GoogleFlightsSource, "calendar", refuse)
+    monkeypatch.setattr(GoogleFlightsSource, "day_page", lambda *_a, **_k: [])
+    result = runner(conn, transport=worker_fixtures(), only=["google"]).run()
+    assert result.throttled == expected and result.busy == []
+
+
+def test_run_tells_which_sources_were_busy(conn):
+    with db.connect(TEST_DB) as other:
+        db.try_lock(other, "source:kiwi")
+        result = runner(conn, transport=worker_fixtures(), only=["kiwi", "volotea"]).run()
+    assert (result.busy, result.throttled) == (["kiwi"], [])
 
 
 # --- routes that are not served, time slots ----------------------------------------------------------

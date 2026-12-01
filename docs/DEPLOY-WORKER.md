@@ -78,6 +78,6 @@ Stopping in the middle of a run is fine: it ends after the current request, and 
 |---|---|
 | Other sources or interval | Edit `.env.worker`, then `docker compose -f docker-compose.worker.yml up -d` |
 | `no database connection` | Network or `DATABASE_URL`. It tries again after 10 minutes |
-| `kiwi is busy in another run` | GitHub is using that source right now. Normal |
+| `kiwi is busy in another run` | GitHub is using that source right now. Normal: it looks again every 5 minutes for 30 minutes (`retry kiwi: ...`) and runs the source once it is free |
 | `skipped: Neon estimate ...` | The Neon guard, see Health and Settings |
-| Google error [13] | Rate limit at your address. Take `google` out of `WORKER_SOURCES` for a day |
+| Google error [13] | Rate limit at your address. It tries once more after 20 minutes. If it keeps failing, take `google` out of `WORKER_SOURCES` for a day |

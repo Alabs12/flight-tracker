@@ -49,6 +49,12 @@ class CircuitBreaker:
         self.threshold = threshold
         self.consecutive = 0
         self.reason = ""
+        self._last: Exception | None = None
+
+    @property
+    def throttled(self) -> bool:
+        """Open, and the error that opened it was a request to slow down."""
+        return self.open and isinstance(self._last, Throttled)
 
     @property
     def open(self) -> bool:
@@ -59,6 +65,7 @@ class CircuitBreaker:
 
     def error(self, exc: Exception) -> None:
         self.reason = f"{type(exc).__name__}: {exc}"
+        self._last = exc
         if isinstance(exc, SourceBlocked):
             self.consecutive = self.threshold
         else:

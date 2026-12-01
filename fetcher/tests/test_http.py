@@ -77,3 +77,18 @@ def test_throttling_counts_double_and_a_block_opens_at_once():
     b = CircuitBreaker(4)
     b.error(SourceBlocked("403"))
     assert b.open
+
+
+def test_breaker_knows_whether_throttling_opened_it():
+    b = CircuitBreaker(4)
+    b.error(Throttled("13"))
+    assert not b.throttled  # not open yet
+    b.error(Throttled("13"))
+    assert b.throttled
+    b = CircuitBreaker(4)
+    for exc in (Throttled("13"), SourceError("a"), SourceError("b")):
+        b.error(exc)
+    assert b.open and not b.throttled  # something else is wrong
+    b = CircuitBreaker(4)
+    b.error(SourceBlocked("403"))
+    assert b.open and not b.throttled

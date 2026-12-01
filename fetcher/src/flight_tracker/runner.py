@@ -72,6 +72,8 @@ class RunResult:
     alerts_sent: int = 0
     alerts_new: int = 0
     notes: list[str] = field(default_factory=list)
+    busy: list[str] = field(default_factory=list)  # sources another run was using
+    throttled: list[str] = field(default_factory=list)  # sources whose circuit opened on Throttled
 
 
 def time_slots(shares: dict[str, float], budget: float, minimum: float) -> dict[str, float]:
@@ -101,6 +103,7 @@ class Runner:
         config: AppConfig | None = None,
         only: Sequence[str] | None = None,
         interval_min: int | None = None,
+        announce: Sequence[str] | None = None,
         should_stop: Callable[[], bool] = lambda: False,
     ) -> None:
         self.conn = conn
@@ -121,6 +124,8 @@ class Runner:
         self.interval_min = interval_min
         self.should_stop = should_stop
         self.names = [n for n in FETCH_ORDER if (only is None or n in only) and n not in self.config.disabled_sources]
+        # What Health shows for this worker: a retry of one source must not look like a worker with one source.
+        self.announced = self.names if announce is None else [n for n in FETCH_ORDER if n in announce and n not in self.config.disabled_sources]
         self._plan: PlanInput | None = None
 
     @property
@@ -203,7 +208,7 @@ class Runner:
 
     def _heartbeat(self, status: str | None = None) -> None:
         kind = self.env.worker if self.env.worker in ("github", "local") else "worker"
-        db.heartbeat(self.conn, self.env.worker, kind, self.names, self.interval_min, self.now, status)
+        db.heartbeat(self.conn, self.env.worker, kind, self.announced, self.interval_min, self.now, status)
 
     def _neon_says_stop(self) -> bool:
         """Neon's free plan switches the database off when its compute hours are gone; stop before that."""
@@ -278,6 +283,7 @@ class Runner:
             try:
                 with self._exclusive(name) as free:
                     if not free:
+                        self.result.busy.append(name)
                         self.result.notes.append(f"{name} is busy in another run")
                         log.info(self.result.notes[-1])
                         continue
@@ -291,6 +297,8 @@ class Runner:
                 log.exception("source %s crashed", name)
                 stats.failed += 1
                 stats.last_error = f"{type(exc).__name__}: {exc}"
+            if sources[name].breaker.throttled:
+                self.result.throttled.append(name)
             stats.seconds = self.clock() - began  # includes the fallback pages
             log.info(
                 "%s: %s, %d/%d tasks, %d failed, %d fares, %d changed, %d requests",
