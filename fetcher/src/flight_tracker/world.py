@@ -90,9 +90,9 @@ def build_world(
     for trip in trips:
         place = geo.place(trip.out.origin, trip.out.dest)
         assert place is not None
-        full = ctx.with_travel(trip)
+        full = ctx.with_bridge(ctx.with_travel(trip))
         rated.append(replace(full, band=place.band.name, deal=engine.rate(full, place.band.penalise)))
-    return prune(rated)
+    return prune(rated, ctx.config.bridge_boost)
 
 
 def _fits(watch: Watch, band: Band, out: Journey, ret: Journey, ctx: EngineContext, kind: str) -> Trip | None:
@@ -164,14 +164,17 @@ def _from_legs(watch: Watch, legs: Sequence[Leg], geo: Geography, ctx: EngineCon
     return found
 
 
-def prune(trips: list[Trip]) -> list[Trip]:
-    """One trip per airports and dates, then the best few per destination, band and month."""
+def prune(trips: list[Trip], bridge_boost: float = 0) -> list[Trip]:
+    """One trip per airports and dates, then the best few per destination, band and month (a bridge counts as
+    `bridge_boost` points better, so the trip around a holiday is not crowded out by plain weekends)."""
     best: dict[str, Trip] = {}
     for trip in trips:
         known = best.get(trip.key)
         if known is None or _better(trip, known):
             best[trip.key] = trip
-    ordered = sorted(best.values(), key=lambda t: (-(t.deal.score if t.deal else 0), t.total, t.out_date, t.key))
+    ordered = sorted(
+        best.values(), key=lambda t: (-(t.deal.score if t.deal else 0) - (bridge_boost / 100 if t.bridge else 0), t.total, t.out_date, t.key)
+    )
     kept: list[Trip] = []
     per_month: dict[tuple[str, str, int, int], int] = defaultdict(int)
     for trip in ordered:

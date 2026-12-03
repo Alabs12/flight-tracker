@@ -6,7 +6,7 @@ import { addDays } from "@/lib/dates";
 import { CLEARED, filterQuery, parseFilters, sidebarCount, type Filters, type Search, type TripLength } from "@/lib/filters";
 import { asOf, count, dayRange } from "@/lib/format";
 import { mapData } from "@/lib/map-data";
-import { applyFilters, buildRows, byWeekend, datePrices, destinations, facets, sortRows, sortTops, type Row } from "@/lib/search";
+import { applyFilters, buildRows, byWeekend, datePrices, destinations, facets, hideVisited, sortRows, sortTops, type Row } from "@/lib/search";
 import { Calendar, FilterIcon, Grid, Left, ListIcon, MapIcon, SearchIcon } from "../icons";
 import { Empty } from "../page-parts";
 import { PricesAsOf } from "../refresh-button";
@@ -89,8 +89,12 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
   }, [address]);
 
   // --- results
-  const rows = useMemo(() => buildRows(data.trips, data.fares), [data]);
+  const visitedSet = useMemo(() => new Set(data.visited), [data.visited]);
+  const seen = useCallback((code: string) => explore && visitedSet.has(data.airports[code]?.metro ?? ""), [explore, visitedSet, data.airports]);
   const now = useDeferredValue(f); // sliders stay smooth while the list catches up
+  const stored = useMemo(() => buildRows(data.trips, data.fares), [data]);
+  const rows = useMemo(() => hideVisited(stored, now, seen), [stored, now, seen]);
+  const hiddenVisited = stored.length - rows.length;
   const countryOf = useCallback((code: string) => data.airports[code]?.cc, [data.airports]);
   const countries = useMemo(() => Object.fromEntries(Object.values(data.airports).map((a) => [a.cc, a.country])), [data.airports]);
   const patterns = useMemo(() => [...new Set(rows.map((r) => r.trip.pattern))].filter(Boolean).sort(), [rows]);
@@ -102,10 +106,11 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
   const strip = useMemo(() => datePrices(rows, now, countryOf, by), [rows, now, countryOf, by]);
   const days = useMemo(() => (now.calendar ? datePrices(rows, now, countryOf, "day") : []), [rows, now, countryOf]);
   const places = useMemo(() => destinations(rows, now, countryOf), [rows, now, countryOf]);
-  const all = useMemo(() => destinations(rows, { ...parseFilters({}), trip: world ? "world" : "weekend", maxPrice: null }, countryOf), [rows, world, countryOf]);
+  // The "To" list offers visited places as well: choosing one shows it.
+  const all = useMemo(() => destinations(stored, { ...parseFilters({}), trip: world ? "world" : "weekend", maxPrice: null }, countryOf), [stored, world, countryOf]);
   const everywhere = explore && f.view === "everywhere" && !f.place;
   const mapOn = f.map ?? (everywhere && wide);
-  const map = useMemo(() => (mapOn ? mapData(data.watch.origins, places, sorted.slice(0, 100), data.fares, data.airports, now.place, world) : null), [mapOn, data, places, sorted, now.place, world]);
+  const map = useMemo(() => (mapOn ? mapData(data.watch.origins, places, sorted.slice(0, 100), data.fares, data.airports, now.place, world, seen) : null), [mapOn, data, places, sorted, now.place, world, seen]);
   const ceiling = Math.max(100, Math.ceil(choice.priceMax / 10) * 10);
 
   const visible = everywhere ? [] : sorted.slice(0, shown);
@@ -117,7 +122,7 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
   const jump = () => results.current?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   const panel = <FilterPanel f={f} facets={choice} mode={data.mode} limit={limitOf(data)} ceiling={ceiling} countryName={(cc) => countries[cc] ?? cc} set={set} />;
-  const card = (r: Row) => <li key={r.id}><TripCard row={r} watchId={data.watch.id} airports={data.airports} now={data.now} historyOf={historyOf} /></li>;
+  const card = (r: Row) => <li key={r.id}><TripCard row={r} watchId={data.watch.id} airports={data.airports} now={data.now} historyOf={historyOf} visited={seen(r.trip.dest_in)} /></li>;
 
   return (
     <div className="pb-16 pt-4 min-[1024px]:pt-6">
@@ -151,6 +156,11 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
             <button type="button" className="btn btn-sm max-[559px]:flex-1 max-[559px]:!px-2 min-[1024px]:hidden" aria-haspopup="dialog" onClick={() => setSheet(true)}><FilterIcon />Filters{active > 0 && <span className="rounded-full bg-accent px-1.5 text-xs font-bold text-accent-ink">{active}</span>}</button>
             <button type="button" className="btn btn-sm max-[559px]:flex-1 max-[559px]:!px-2" aria-pressed={f.calendar} onClick={() => set({ calendar: !f.calendar })}><Calendar />Calendar</button>
             <button type="button" className="btn btn-sm max-[559px]:flex-1 max-[559px]:!px-2" aria-pressed={mapOn} onClick={() => set({ map: !mapOn })}><MapIcon />Map</button>
+            {explore && (data.visited.length > 0 || f.showVisited) && (
+              <label className="chip !min-h-10 max-[559px]:w-full max-[559px]:justify-center" title="Places marked under Settings → Visited">
+                <input type="checkbox" checked={!f.showVisited} onChange={(e) => set({ showVisited: !e.target.checked })} />Hide visited{!f.showVisited && hiddenVisited > 0 && <span className="text-muted">({count(hiddenVisited)})</span>}
+              </label>
+            )}
             {explore && !world && !everywhere && (
               <label className="chip !min-h-10 max-[559px]:w-full max-[559px]:justify-center"><input type="checkbox" checked={f.group} onChange={(e) => set({ group: e.target.checked })} />Group by weekend</label>
             )}
@@ -166,13 +176,13 @@ export function SearchView({ data, search }: { data: SearchData; search: Search 
           {map && <MapPanel data={map} onSelect={(place) => set({ place })} />}
 
           {total === 0 ? (
-            <NoResults stored={rows.length} dear={applyFilters(rows, f, countryOf, ["price"]).length > 0} clear={clear} raise={() => set({ maxPrice: ceiling })} />
+            <NoResults stored={stored.length} dear={applyFilters(rows, f, countryOf, ["price"]).length > 0} clear={clear} raise={() => set({ maxPrice: ceiling })} />
           ) : everywhere ? (
             <>
             <div role="group" aria-label="Sort by" className="flex gap-2">
               {([["deal", "Best deal"], ["cheapest", "Cheapest"]] as const).map(([sort, label]) => <button key={sort} type="button" className="chip !min-h-10" aria-pressed={sort === "deal" ? f.sort === "deal" : f.sort !== "deal"} onClick={() => set({ sort })}>{label}</button>)}
             </div>
-            <DestinationGrid places={places} airports={data.airports} limit={placesShown} onSelect={(place) => { set({ place }); jump(); }} onMore={() => setPlacesShown(placesShown + PLACES)} />
+            <DestinationGrid places={places} airports={data.airports} seen={seen} limit={placesShown} onSelect={(place) => { set({ place }); jump(); }} onMore={() => setPlacesShown(placesShown + PLACES)} />
             </>
           ) : (
             <>

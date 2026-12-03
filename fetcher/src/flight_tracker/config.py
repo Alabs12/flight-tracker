@@ -13,6 +13,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .deals import Penalties, Prior
+from .regions import DEFAULT_BOOST
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -113,6 +114,14 @@ class AppConfig(BaseModel):
     deal_penalties: Penalties = Penalties()
     deal_full_fares: int = 15  # stored fares of country + month that replace the prior
     deal_full_days: int = 7  # or days of history of the exact route
+    # --- what Ala cares about (DECISIONS 71 to 74) ---
+    tunisia_vacation_below: float = 3  # Tunisia messages only for trips with fewer vacation days
+    short_vacation_below: float = 1  # "short trip" messages (Explore watches): fewer vacation days than this
+    region_boost: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_BOOST))  # points of deal score per region
+    bridge_boost: float = 10  # points of deal score; Tunisia, ranked by price: euros
+    bridge_max_days: float = 2  # a bridge costs 0.5 to this many vacation days
+    bridge_nights: tuple[int, int] = (2, 5)  # Explore's extra search around holidays
+    bridge_search: bool = True  # Explore pattern and World sweeps around holidays
 
     # --- World ---
     world_sweeps_per_run: int = 8
@@ -153,7 +162,7 @@ class AppConfig(BaseModel):
             good[key] = value
         # Dict settings are merged, so overriding one source keeps the others.
         base = cls()
-        for key in ("source_shares", "max_requests", "pacing_seconds"):
+        for key in ("source_shares", "max_requests", "pacing_seconds", "region_boost"):
             if key in good:
                 good[key] = {**getattr(base, key), **good[key]}
         return cls(**good)

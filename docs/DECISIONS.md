@@ -146,8 +146,7 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 63. **Bands** are measured from the airport one leaves from. *Near*: must contain a Saturday ("weekend"). *Far*: 5 to 8 vacation days; nights follow
     (first day + 2 = 7 to 8 + three weekends = 14), an own range wins. Sweeps ask for 7 to 9 nights there, which fits from any weekday.
     New York is far from Basel (6,170 km), Boston is not (5,860 km).
-64. **One message per run and person** (if there is anything new): Tunisia (price + 10 € per vacation day ≤ "Alert below") → possible mistake fare
-    → best World → best Weekend, by score. Not for saving less than 25 €, a score below 20 %, or sweep prices without flights.
+64. **One message per run and person** (if there is anything new). *(Order replaced by 72.)* Not for saving less than 25 €, a score below 20 %, or sweep prices without flights.
     Trips to the airports of a Tunisia watch only count there or as mistake fares. *Similar* = same destination, overlapping dates, within 10 €:
     one message, all of them remembered. Layout and links: see 70.
     The old alert kinds (under max, all-time low, big drop, summary) are gone.
@@ -183,3 +182,34 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
     booking page", the price stays. "~" = estimated arrival, "(+1)" = next day. A return ticket has no price per direction (59), so its blocks say "price in
     the total". Buttons: one per ticket, two parts of a self-transfer are numbered, "Open in app" needs `WEB_URL`. If Telegram refuses a link, the message goes
     out without buttons. A flight number the cheapest source does not tell comes from another source of the same flight.
+
+## Visited places, priorities, bridges (2026-12-03)
+
+71. **Visited places** are stored per person and per *metro area* (`airports.metro` = lower(country code : city), generated): BBU and OTP are
+    both `ro:bucharest`, all six London airports one place. Where an airport's own city name is another (Bergamo, Pendik, "Paris Orly",
+    Charleroi, Weeze ...) `metro_city` names the city it serves, after the IATA metropolitan areas. Seeded once for the owner: Budapest,
+    Bucharest, Zagreb (removing one keeps it removed). A visited place never makes a message, and its sweep finds are never looked up
+    (that saves requests). Explore hides visited places unless "Hide visited" is switched off or the place is chosen by name; then they are
+    dimmed. **Tunisia is exempt**: it is home, not a place to tick off, so marking Tunis visited changes nothing for the Tunisia watch.
+72. **Message priority** (replaces the order of 64), one message per run, highest category that has something new:
+    1. *Tunisia*: a Tunisia watch's trip with **fewer than 3 vacation days** whose price + 10 € per vacation day is at most "Alert below",
+       or a possible mistake fare to Tunisia; cheapest effective price first.
+    2. *World*: a deal of a World watch (any band) to a place not visited yet; deal score + region boost (73).
+    3. *Short trip*: a deal of an Explore (Weekend) watch costing **less than 1 vacation day** (0 or 0.5), to a place not visited yet.
+    Inside each category possible mistake fares come first; they never jump into a higher category. A bridge counts 10 points better (74). Layout: 70; a bridge replaces "N vacation days" there.
+    Trips to Tunisia's airports only ever come from the Tunisia watch. Explore trips with 1 vacation day or more no longer make messages.
+73. **Region boost:** World deals in Asia, Africa, Latin America, Eastern Europe and the Middle East rank 10 score points higher (as if 10 %
+    cheaper); the rest of the world counts 0. Editable per region in Settings. Eastern Europe here includes the Balkans, the Baltic states and
+    the Caucasus; Turkey and Iran count as Middle East, Egypt and the Maghreb as Africa; overseas parts of France count where they lie, the
+    Canaries, Madeira and the Azores stay European (`fetcher/src/flight_tracker/regions.py`). Only the ranking changes: a trip still needs the
+    deal label to make a message.
+74. **Bridge** = a trip that spans a Baden-Württemberg holiday on a weekday (departure or return day included) and costs **0.5 to 2 vacation
+    days**. Labelled "Bridge: Ascension Day + 1 vacation day" in the message and the app; 10 score points better inside its category and in
+    World's best-3 list; for Tunisia, ranked by price, 10 € less. A trip with no vacation day at all is a long weekend, not a bridge.
+    *Finding them:* Explore adds a "Bridge" pattern (any weekday, 2 to 5 nights, at most 2 vacation days, must contain a weekday holiday,
+    above the watch's own vacation limit) to the prices fetched anyway: no extra requests. World sweeps every holiday separately for the
+    near and middle bands: departures from 3 days before to the holiday (Easter as one window), about 10 windows a year, 2 bands, refreshed
+    daily: about 20 sweeps a day more, inside the 8 sweeps per run. Settings: "Search around holidays" switches both off.
+75. **Holidays** come from the Python package `holidays` (DE, BW, English names), as in the vacation math since Phase 1. Checked for 2026 to
+    2028 against kalenderpedia.de, schulferien.eu and ferienwiki.de on 2026-12-03 (`tests/test_bridges.py`). The app has its own copy for the
+    calendars (`web/src/lib/holidays.ts`, a test keeps both equal): add 2029 there before the end of 2027.

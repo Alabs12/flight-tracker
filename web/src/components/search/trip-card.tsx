@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ago, airline, dayYear, daysOff, DEAL_LABELS, dealText, duration, euro, euroShort, legTime, priceChange, sourceList, sourceName, usually } from "@/lib/format";
 import { combine, type Point } from "@/lib/history";
+import { bridgeText } from "@/lib/holidays";
 import type { Row, SearchFare } from "@/lib/search";
 import { Chevron, External } from "../icons";
 import { PriceChart } from "../price-chart";
@@ -65,7 +66,7 @@ function LegDetails({ leg, change, now }: { leg: SearchFare; change: boolean; no
   );
 }
 
-export function TripCard({ row, watchId, airports, now, historyOf }: { row: Row; watchId: number; airports: Airports; now: number; historyOf: (id: number) => Point[] | undefined }) {
+export function TripCard({ row, watchId, airports, now, historyOf, visited = false }: { row: Row; watchId: number; airports: Airports; now: number; historyOf: (id: number) => Point[] | undefined; /** dimmed: a place already seen */ visited?: boolean }) {
   const [open, setOpen] = useState(false);
   const { trip: t, out, ret } = row;
   const legs = [...(out?.legs ?? []), ...(ret?.legs ?? [])];
@@ -83,10 +84,11 @@ export function TripCard({ row, watchId, airports, now, historyOf }: { row: Row;
   const label = DEAL_LABELS[t.deal_label];
   const tags = [t.pattern, `${t.nights} night${t.nights === 1 ? "" : "s"}`, t.open_jaw && "open jaw", t.self_transfer && "self-transfer"].filter(Boolean) as string[];
   return (
-    <article className="card card-hover" aria-label={`${t.origin} to ${city}, ${euroShort(t.total)}`}>
+    <article className={`card card-hover ${visited ? "visited" : ""}`} aria-label={`${t.origin} to ${city}, ${euroShort(t.total)}${visited ? ", visited" : ""}`}>
       <div className="grid min-[720px]:grid-cols-[1fr_13rem]">
         <div className="min-w-0 px-4 pt-3 min-[720px]:px-5 min-[720px]:pb-3">
-          <p className="text-[0.9375rem] font-semibold">{city}{country && <span className="font-normal text-muted">, {country}</span>}</p>
+          <p className="text-[0.9375rem] font-semibold">{city}{country && <span className="font-normal text-muted">, {country}</span>}{visited && <span className="font-normal text-muted"> · visited</span>}</p>
+          {t.bridge && <p className="text-[0.8125rem] font-medium text-accent">{bridgeText(t.bridge, t.vacation_days)}</p>}
           <JourneyRow journey={out} word="Out" />
           <JourneyRow journey={ret} word="Back" otherAirport={t.return_to !== t.origin} />
         </div>

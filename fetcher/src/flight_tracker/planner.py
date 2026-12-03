@@ -12,7 +12,7 @@ from .config import AppConfig
 from .models import OriginTimes, Route, Watch
 from .sources.base import month_end, months_between
 from .sources.google_flights import hour_filter
-from .vacation import is_working_day
+from .vacation import is_working_day, weekday_holidays
 
 Kind = Literal[
     "kiwi_tunisia", "kiwi_out", "kiwi_back", "kiwi_sweep", "kiwi_detail", "tunisair_month", "volotea_pair", "google_calendar", "google_connecting", "ryanair_month", "ryanair_day", "ryanair_returns", "ryanair_hub", "wizz_pair", "discover",
@@ -268,6 +268,18 @@ SWEEP_CHUNK = 78  # Kiwi answers with at most 80 cities
 DETAIL_HOURS = 20.0
 
 
+def bridge_windows(today: date, days: int) -> list[tuple[date, date]]:
+    """Departure windows for bridge trips: from 3 days before a weekday holiday (or a run of them, like Easter) to
+    the last of them. Starts tomorrow at the earliest."""
+    windows: list[tuple[date, date]] = []
+    for day, _ in weekday_holidays(today + timedelta(days=1), today + timedelta(days=days)):
+        if windows and (day - windows[-1][1]).days <= 4:
+            windows[-1] = (windows[-1][0], day)
+        else:
+            windows.append((max(day - timedelta(days=3), today + timedelta(days=1)), day))
+    return windows
+
+
 def _world(inp: PlanInput, needs: Needs) -> list[Task]:
     cfg, tasks = inp.config, []
     monday = inp.today - timedelta(days=inp.today.weekday())
@@ -290,6 +302,14 @@ def _world(inp: PlanInput, needs: Needs) -> list[Task]:
                     continue
                 for c, dests in enumerate(chunks):
                     key = f"kiwi:sweep:{band.name}:{c}:{label}:{monday + timedelta(days=7 * week)}"
+                    args = {"origins": origins, "dests": dests, "date_from": first, "date_to": last, "nights": nights, "max_stops": band.max_stops}
+                    tasks.append(Task(key, "kiwi", "kiwi_sweep", args, cfg.world_sweep_hours, P_WORLD, tier_of((first - inp.today).days, cfg)))
+            # Bridges: departures in the days before a weekday holiday, which the weekly windows of a weekend band miss.
+            if not (cfg.bridge_search and band.penalise):
+                continue
+            for first, last in bridge_windows(inp.today, min(cfg.horizon_days, 365)):
+                for c, dests in enumerate(chunks):
+                    key = f"kiwi:sweep:{band.name}:{c}:{label}:bridge:{last}"
                     args = {"origins": origins, "dests": dests, "date_from": first, "date_to": last, "nights": nights, "max_stops": band.max_stops}
                     tasks.append(Task(key, "kiwi", "kiwi_sweep", args, cfg.world_sweep_hours, P_WORLD, tier_of((first - inp.today).days, cfg)))
     watches = {w.id: w for w in needs.worlds}

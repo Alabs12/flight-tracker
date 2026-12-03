@@ -46,3 +46,10 @@ WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'world')
   AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'world_watch_seeded');
 
 INSERT INTO app_settings (key, value) VALUES ('world_watch_seeded', 'true') ON CONFLICT (key) DO NOTHING;
+
+-- Places Ala has been to (once: removing one in the app keeps it removed).
+INSERT INTO visited (owner, metro)
+SELECT u.id, m FROM users u, unnest(ARRAY['hu:budapest', 'ro:bucharest', 'hr:zagreb']) AS m
+WHERE u.is_owner AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'visited_seeded')
+ON CONFLICT DO NOTHING;
+INSERT INTO app_settings (key, value) VALUES ('visited_seeded', 'true') ON CONFLICT (key) DO NOTHING;

@@ -29,6 +29,8 @@ export type Filters = {
   departure: TimeRange | null;
   return: TimeRange | null;
   selfTransfer: boolean;
+  /** Explore hides places already visited unless this is on (they are dimmed then). */
+  showVisited: boolean;
   group: boolean;
   view: "everywhere" | "trips";
   /** null = where there is room for it. */
@@ -84,6 +86,7 @@ export function parseFilters(search: Search): Filters {
     departure: times(search.dep),
     return: times(search.ret),
     selfTransfer: one(search.self) !== "0",
+    showVisited: one(search.visited) === "show",
     group: one(search.group) === "1",
     view: ["trips", "list", "map"].includes(one(search.view)) ? "trips" : "everywhere",
     map: one(search.map) === "1" || one(search.view) === "map" ? true : one(search.map) === "0" ? false : null,
@@ -116,6 +119,7 @@ export function filterQuery(f: Filters): string {
   some("dep", f.departure && f.departure.join("-"));
   some("ret", f.return && f.return.join("-"));
   if (!f.selfTransfer) p.set("self", "0");
+  if (f.showVisited) p.set("visited", "show");
   if (f.group) p.set("group", "1");
   if (f.view === "trips") p.set("view", "trips");
   if (f.map !== null) p.set("map", f.map ? "1" : "0");

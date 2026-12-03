@@ -22,7 +22,12 @@ App changes take effect with the next run; "Recompute results" on a watch page a
 
 A new origin must first be added under Settings.
 
-**Tunisia: Alert below** (80 €): message when price + 10 € per vacation day is at most this. Empty = no message.
+**Tunisia: Alert below** (80 €): message when price + 10 € per vacation day is at most this and the trip needs fewer than 3 vacation days.
+Empty = only possible mistake fares.
+
+**Visited places** (Settings → Visited places, `/settings/visited`, every person their own): a world map of every city we know. Click a city to
+switch it, a country to mark all of it (asks first); or search by city, country or airport code. Airports of one city count as one place.
+Visited places never make a message (Tunisia excepted) and are hidden in Explore unless "Hide visited" is off.
 
 **World watches** have distance bands instead of nights, patterns and dates (the next 12 months are always searched):
 
@@ -44,6 +49,10 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `night_arrival_cutoff` | 03:00 | Landing before then counts as the evening before |
 | `alert_redrop_eur`, `alert_group_eur` | 10, 10 | Repeat only when this much cheaper; similar = within this |
 | `deal_min_saving_eur`, `deal_min_score` | 25, 20 | No message below (€ saved, score in %) |
+| `tunisia_vacation_below`, `short_vacation_below` | 3, 1 | Tunisia and Weekend messages only for trips with fewer vacation days |
+| `region_boost` | asia, africa, latin_america, eastern_europe, middle_east: 10 each | Score points for World messages; other regions 0 |
+| `bridge_boost`, `bridge_max_days` | 10, 2 | A bridge (0.5 to 2 vacation days over a holiday) ranks this much better; Tunisia: euros |
+| `bridge_search` | on | Explore's "Bridge" pattern and World's sweeps around holidays (about 20 a day) |
 | `deal_pct`, `mistake_pct` | 40, 60 | % below usual for the labels |
 | `deal_penalties` | vacation_day 10, slow_hour 8, slow_factor 1.6, overnight_layover 20, self_transfer 25, night_departure 15 | € added before comparing |
 | `deal_prior` | see DECISIONS 60 | Expected return price by distance. Not used for Tunisia (DECISIONS 69) |
@@ -83,7 +92,7 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `run_overhead_seconds` | 75 | Job setup time in the minutes estimate |
 
 Without a field in the app (insert into `app_settings` by SQL if ever needed): `tier1_hours` 4.5, `tier2_hours` 22, `tier3_hours` 70,
-`stale_days` [3, 6, 14], `browse_factor` 1.5, `trips_per_out_date` 12, `max_cached_trips` 6000.
+`stale_days` [3, 6, 14], `bridge_nights` [2, 5], `browse_factor` 1.5, `trips_per_out_date` 12, `max_cached_trips` 6000.
 
 At the defaults Neon is awake about 14 minutes an hour: roughly 43 CU-hours a month at 0.25 CU, plus 8 for the app. The laptop adds little
 as long as its runs overlap the idle time.

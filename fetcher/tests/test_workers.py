@@ -135,7 +135,7 @@ def test_results_lock_waits_then_gives_up(conn):
 
 
 def test_two_runs_ending_together_alert_once(conn):
-    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-13", 20, "day", "google"), fare("NBE-BSL", "2027-01-17", 20, "day", "google")], NOW)
+    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-14", 20, "day", "google"), fare("NBE-BSL", "2027-01-17", 20, "day", "google")], NOW)
     sent: list[FakeTelegram] = [FakeTelegram(), FakeTelegram()]
     start = threading.Barrier(2)
 

@@ -1,8 +1,13 @@
 """Which single deal deserves this run's Telegram message. Pure functions.
 
-Priority: Tunisia under its own "alert below" > possible mistake fare anywhere > best World deal > best
-Weekend deal. Similar trips (same destination, overlapping dates, about the same price) are one thing,
-and nothing is repeated until it is clearly cheaper.
+Categories, highest first (docs/DECISIONS.md 72):
+1. tunisia: a trip of a Tunisia watch with fewer than 3 vacation days whose price plus the vacation days is at most
+   its "Alert below" (or a possible mistake fare);
+2. world:   a deal of a World watch to a place not visited yet, ranked by deal score plus the region's boost;
+3. short:   a deal of an Explore watch costing less than 1 vacation day, to a place not visited yet.
+Inside a category possible mistake fares come first, and a bridge over a holiday counts as better by `bridge_boost`.
+A mistake fare never jumps into a higher category. Similar trips (same destination, overlapping dates, about the
+same price) are one thing, and nothing is repeated until it is clearly cheaper.
 """
 
 from __future__ import annotations
@@ -14,13 +19,15 @@ from typing import TYPE_CHECKING, Literal
 
 from .config import AppConfig
 from .deals import group_similar, overlap
-from .models import Watch
+from .models import AirportInfo, Watch
+from .regions import boost
 from .trips import Trip
 
 if TYPE_CHECKING:
     from .db import Sent
 
-Kind = Literal["tunisia", "mistake", "world", "weekend"]
+Kind = Literal["tunisia", "world", "short"]
+ORDER: tuple[Kind, ...] = ("tunisia", "world", "short")
 
 
 @dataclass
@@ -30,6 +37,22 @@ class Pick:
     trip: Trip
     similar: list[Trip] = field(default_factory=list)
     effective: Decimal | None = None  # Tunisia: price with the cost of the vacation days
+
+
+@dataclass(frozen=True)
+class Taste:
+    """What matters beyond the price: places already seen, and where they are."""
+
+    airports: dict[str, AirportInfo] = field(default_factory=dict)
+    visited: frozenset[str] = frozenset()  # metro keys (models.metro_key)
+
+    def seen(self, iata: str) -> bool:
+        a = self.airports.get(iata)
+        return a is not None and a.metro in self.visited
+
+    def country(self, iata: str) -> str:
+        a = self.airports.get(iata)
+        return a.country_code if a else ""
 
 
 def effective_price(trip: Trip, config: AppConfig) -> Decimal:
@@ -61,39 +84,59 @@ def worth_a_message(trip: Trip, config: AppConfig) -> bool:
     return float(d.expected - trip.total) >= config.deal_min_saving_eur and 100 * d.score >= config.deal_min_score
 
 
-def candidates(watches: Sequence[tuple[Watch, list[Trip]]], config: AppConfig) -> list[tuple[Kind, Watch, list[Trip]]]:
-    """In order of priority; inside each, best first."""
-    out: list[tuple[Kind, Watch, list[Trip]]] = []
+def is_mistake(trip: Trip, config: AppConfig) -> bool:
+    return worth_a_message(trip, config) and trip.deal is not None and trip.deal.label == "mistake"
+
+
+def points(trip: Trip, config: AppConfig, taste: Taste, kind: Kind) -> float:
+    """Deal score in % plus the boosts; higher is better."""
+    score = 100 * trip.deal.score if trip.deal else 0.0
+    if trip.bridge:
+        score += config.bridge_boost
+    if kind == "world":
+        score += boost(taste.country(trip.out.dest), config.region_boost)
+    return score
+
+
+Entry = tuple[tuple, Watch, Trip]
+
+
+def candidates(watches: Sequence[tuple[Watch, list[Trip]]], config: AppConfig, taste: Taste) -> dict[Kind, list[Entry]]:
+    """Per category, best first. The sort key starts with 0 for a possible mistake fare."""
+    out: dict[Kind, list[Entry]] = {k: [] for k in ORDER}
+    # Tunisia's own airports are judged only by Tunisia's own limit.
+    own = {d for w, _ in watches if w.mode == "tunisia" for d in (w.dests or [])}
     for watch, trips in watches:
-        if watch.mode == "tunisia" and watch.alert_below_eur is not None:
-            fine = [t for t in trips if effective_price(t, config) <= watch.alert_below_eur]
-            out.append(("tunisia", watch, sorted(fine, key=lambda t: (effective_price(t, config), t.total, t.out_date, t.key))))
-
-    def best(t: Trip) -> tuple:
-        return (-(t.deal.score if t.deal else 0.0), t.total, t.out_date, t.key)
-
-    # Tunisia has its own limit: there a trip is either that cheap, or so cheap that it looks like a mistake.
-    own = {d for w, _ in watches if w.mode == "tunisia" and w.alert_below_eur is not None for d in (w.dests or [])}
-    good = [(w, [t for t in trips if worth_a_message(t, config)]) for w, trips in watches]
-    out += [("mistake", w, sorted((t for t in trips if t.deal and t.deal.label == "mistake"), key=best)) for w, trips in good]
-    kinds: list[tuple[Kind, str]] = [("world", "world"), ("weekend", "explore")]
-    for kind, mode in kinds:
-        out += [(kind, w, sorted((t for t in trips if t.out.dest not in own), key=best)) for w, trips in good if w.mode == mode]
+        for t in trips:
+            mistake = is_mistake(t, config)
+            if watch.mode == "tunisia":
+                if t.vacation.days >= config.tunisia_vacation_below:
+                    continue
+                effective = effective_price(t, config)
+                if not (mistake or (watch.alert_below_eur is not None and effective <= watch.alert_below_eur)):
+                    continue
+                rank = float(effective) - (config.bridge_boost if t.bridge else 0)
+                out["tunisia"].append(((not mistake, rank, t.total, t.out_date, t.key, watch.id), watch, t))
+                continue
+            kind: Kind = "world" if watch.mode == "world" else "short"
+            if t.out.dest in own or taste.seen(t.out.dest) or not worth_a_message(t, config):
+                continue
+            if kind == "short" and t.vacation.days >= config.short_vacation_below:
+                continue
+            out[kind].append(((not mistake, -points(t, config, taste, kind), t.total, t.out_date, t.key, watch.id), watch, t))
+    for entries in out.values():
+        entries.sort(key=lambda e: e[0])
     return out
 
 
-ORDER: dict[Kind, int] = {"tunisia": 0, "mistake": 1, "world": 2, "weekend": 3}
-
-
-def choose(watches: Sequence[tuple[Watch, list[Trip]]], sent: Sequence[Sent], config: AppConfig) -> Pick | None:
+def choose(watches: Sequence[tuple[Watch, list[Trip]]], sent: Sequence[Sent], config: AppConfig, taste: Taste | None = None) -> Pick | None:
     """The one message of this run, or None."""
-    picks: list[tuple[tuple, Pick]] = []
-    for kind, watch, trips in candidates(watches, config):
-        fresh = [t for t in trips if not is_repeat(t, sent, config)]
+    found = candidates(watches, config, taste or Taste())
+    for kind in ORDER:
+        fresh = [(w, t) for _, w, t in found[kind] if not is_repeat(t, sent, config)]
         if not fresh:
             continue
-        head, *similar = group_similar(fresh, config.alert_group_eur)[0]
-        effective = effective_price(head, config) if kind == "tunisia" else None
-        rank = float(effective) if effective is not None else -(head.deal.score if head.deal else 0.0)
-        picks.append(((ORDER[kind], rank, watch.id), Pick(kind, watch, head, similar, effective)))
-    return min(picks, key=lambda p: p[0])[1] if picks else None
+        watch = fresh[0][0]
+        head, *similar = group_similar([t for w, t in fresh if w is watch], config.alert_group_eur)[0]
+        return Pick(kind, watch, head, similar, effective_price(head, config) if kind == "tunisia" else None)
+    return None

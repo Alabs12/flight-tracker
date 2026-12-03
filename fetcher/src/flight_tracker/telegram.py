@@ -82,9 +82,15 @@ class Telegram:
         return response.json()["result"]
 
 
-TITLES = {"tunisia": "TUNISIA", "mistake": "MISTAKE FARE", "world": "WORLD", "weekend": "WEEKEND"}
+TITLES = {"tunisia": "TUNISIA", "world": "WORLD", "short": "SHORT TRIP"}
+MISTAKE = "MISTAKE FARE"  # a possible mistake fare, in any category
 UNKNOWN = "time on booking page"
 MAX_DATES = 2
+
+
+def bridge_text(holiday: str, days: float) -> str:
+    """ "Bridge: Ascension Day + 1 vacation day" (the same words as in the app)."""
+    return f"Bridge: {holiday} + {_plural(days, 'vacation day')}"
 
 
 def _day(day: date, year: bool = False) -> str:
@@ -169,9 +175,11 @@ def format_pick(pick: Pick, fares: dict[int, dict[str, Any]], airports: dict[str
     start, place = airports.get(trip.out.origin), airports.get(trip.out.dest)
     flag = _flag(place.country_code) if place else ""
     percent = round(100 * deal.pct) if deal is not None else 0
-    header = f"{flag} <b>{TITLES[pick.kind]}</b>".strip() + (f", {percent} % below usual" if percent >= 1 else "")
+    title = MISTAKE if deal is not None and deal.label == "mistake" else TITLES[pick.kind]
+    header = f"{flag} <b>{title}</b>".strip() + (f", {percent} % below usual" if percent >= 1 else "")
     cities = f"{start.city if start else trip.out.origin} → {place.city if place else trip.out.dest}"
-    days = _plural(trip.vacation.days, "vacation day") + (" at most" if trip.vacation.estimated else "")
+    days = bridge_text(trip.bridge, trip.vacation.days) if trip.bridge else _plural(trip.vacation.days, "vacation day")
+    days += " at most" if trip.vacation.estimated else ""
 
     end = [f"Total <b>{_money(trip.total)}</b>" + (f", usually ~{usually(deal.expected)}" if deal is not None else "")]
     dates: dict[tuple[date, date], Trip] = {(trip.out_date, trip.ret_date): trip}
@@ -185,7 +193,7 @@ def format_pick(pick: Pick, fares: dict[int, dict[str, Any]], airports: dict[str
     single = _single_ticket(pick)
     return "\n\n".join(
         (
-            f"{header}\n{escape(cities)}, {_plural(trip.nights, 'night')}, {days}",
+            f"{header}\n{escape(cities)}, {_plural(trip.nights, 'night')}, {escape(days)}",
             _block("OUTBOUND", trip.out, fares, single),
             _block("RETURN", trip.ret, fares, single),
             "\n".join(end),

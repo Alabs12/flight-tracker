@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const address = vi.hoisted(() => ({ params: new URLSearchParams() }));
 vi.mock("next/navigation", () => ({ usePathname: () => "/explore", useSearchParams: () => address.params, useRouter: () => ({ replace: () => {}, push: () => {} }) }));
-vi.mock("@/lib/actions", () => ({ saveWatch: async () => ({ ok: true, message: "Saved." }), deleteWatch: async () => {}, logout: () => {}, refreshNow: async () => ({ ok: true, message: "Started." }) }));
+const saved = vi.hoisted(() => ({ calls: [] as [string[], boolean][], ok: true }));
+vi.mock("@/lib/actions", () => ({
+  saveWatch: async () => ({ ok: true, message: "Saved." }), deleteWatch: async () => {}, logout: () => {}, refreshNow: async () => ({ ok: true, message: "Started." }),
+  setVisited: async (metros: string[], on: boolean) => {
+    saved.calls.push([metros, on]);
+    return saved.ok ? { ok: true, message: "Saved." } : { ok: false, message: "Not saved." };
+  },
+}));
 
 import { Nav } from "@/components/nav";
 import { PriceChart } from "@/components/price-chart";
@@ -17,6 +24,7 @@ import { DestinationGrid } from "@/components/search/destination-grid";
 import { SearchView, TripLengthSwitch } from "@/components/search/search-view";
 import { JourneyRow } from "@/components/search/journey";
 import { WatchEditor } from "@/components/watch-editor";
+import { VisitedView } from "@/components/visited/visited-view";
 import { newWatch } from "@/lib/watch-schema";
 import { destinations } from "@/lib/search";
 import { parseFilters } from "@/lib/filters";
@@ -30,7 +38,7 @@ const flat = (text: string | null) => (text ?? "").replaceAll(" ", " ");
 
 describe("price pill", () => {
   const cluster = (under: boolean, n = 1): Cluster => ({
-    id: "STN", at: [0, 51], price: 64.4, under, pct: null,
+    id: "STN", at: [0, 51], price: 64.4, under, pct: null, visited: false,
     places: Array.from({ length: n }, (_, i) => ({ code: `P${i}`, city: `City ${i}`, at: [0, 51], price: 64.4 + i, under, n: 3 })),
   });
   it("shows whole euros, green under the limit, grey otherwise", () => {
@@ -67,12 +75,13 @@ const fare = (over: Partial<SearchFare>): SearchFare => ({
 });
 const trip = (over: Partial<SearchTrip> = {}): SearchTrip => ({
   trip_key: "k", vacation_days: 0.5, vacation_estimated: false, origin: "FKB", dest_in: "STN", dest_out: "STN", return_to: "FKB", out_date: "2027-02-05", ret_date: "2027-02-07",
-  nights: 2, pattern: "Fri→Sun", total: 1234.4, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: [1], ret_ids: [2], warnings: [], kind: "legs", band: "", offer: null, expected: null, deal_pct: null, deal_score: null, deal_label: "", ...over,
+  nights: 2, pattern: "Fri→Sun", total: 1234.4, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: [1], ret_ids: [2], warnings: [], kind: "legs", band: "", offer: null, expected: null, deal_pct: null, deal_score: null, deal_label: "", bridge: "", ...over,
 });
 const back = fare({ id: 2, origin: "STN", dest: "FKB", dep_date: "2027-02-07", dep_time: "22:40:00", arr_date: "2027-02-08", arr_time: "01:15:00", price: 19.99, booking_url: "https://example.org/back" });
 const AIRPORTS: SearchData["airports"] = {
-  FKB: { city: "Karlsruhe", country: "Germany", cc: "DE", lat: 48.8, lon: 8.1, flat: [1, 1] }, STN: { city: "London", country: "United Kingdom", cc: "GB", lat: 51.9, lon: 0.2, flat: [2, 2] },
-  BCN: { city: "Barcelona", country: "Spain", cc: "ES", lat: 41.3, lon: 2.1, flat: [3, 3] },
+  FKB: { city: "Karlsruhe", country: "Germany", cc: "DE", lat: 48.8, lon: 8.1, flat: [1, 1], metro: "de:karlsruhe" },
+  STN: { city: "London", country: "United Kingdom", cc: "GB", lat: 51.9, lon: 0.2, flat: [2, 2], metro: "gb:london" },
+  BCN: { city: "Barcelona", country: "Spain", cc: "ES", lat: 41.3, lon: 2.1, flat: [3, 3], metro: "es:barcelona" },
 };
 const card = (t: SearchTrip, history: Record<number, { t: number; price: number }[]> = {}, legs: SearchFare[] = [fare({}), back]) => {
   const [row] = buildRows([t], Object.fromEntries(legs.map((l) => [l.id, l])));
@@ -186,6 +195,18 @@ describe("chart, strip, calendar, navigation", () => {
     fireEvent.click(days[0]);
     expect(pick).toHaveBeenCalledWith("2027-02-01");
   });
+  it("marks Baden-Württemberg holidays on the strip and the calendar", () => {
+    render(<PriceStrip prices={[{ date: "2027-05-07", price: 42, n: 2 }, { date: "2027-05-21", price: 50, n: 1 }]} by="week" selected={null} onSelect={() => {}} />);
+    const ascension = screen.getByRole("button", { name: /^7–9 May/ });
+    const plain = screen.getByRole("button", { name: /^21–23 May/ });
+    expect(flat(ascension.getAttribute("aria-label"))).toBe("7–9 May, from 42 €, 2 trips, holiday: Ascension Day");
+    expect(ascension.getAttribute("title")).toBe("Holiday: Ascension Day");
+    expect(plain.getAttribute("title")).toBeNull();
+    cleanup();
+    render(<Heatmap from="2027-05-01" prices={[{ date: "2027-05-06", price: 30, n: 1 }]} selected={null} onSelect={() => {}} />);
+    expect(flat(screen.getByRole("button", { name: /6 May/ }).getAttribute("aria-label"))).toContain("from 30 €, holiday: Ascension Day");
+    expect(screen.getByLabelText(/17 May.*holiday: Pentecost Monday/)).toBeTruthy(); // also without a price
+  });
   it("has two tabs, icons for the rest, settings only for the owner", () => {
     const { rerender } = render(<Nav isOwner />);
     const tabs = screen.getByRole("navigation", { name: "Search" }).querySelectorAll("a");
@@ -218,18 +239,18 @@ describe("chart, strip, calendar, navigation", () => {
 
 describe("search page", () => {
   const data = (mode: "tunisia" | "explore"): SearchData => ({
-    mode, watches: [{ id: 2, name: "W" }], lastRun: null, today: "2027-01-01", now: 1e12, airports: AIRPORTS,
+    mode, watches: [{ id: 2, name: "W" }], lastRun: null, today: "2027-01-01", now: 1e12, airports: AIRPORTS, visited: [],
     watch: { id: 2, name: "W", origins: ["FKB"], dests: mode === "tunisia" ? ["STN", "BCN"] : null, nights_min: 1, nights_max: 4, max_price_eur: 120, max_vacation_days: null },
     fares: { 1: fare({}), 2: back, 3: fare({ id: 3, dest: "BCN", carrier: "VY", minutes: 40 }), 4: fare({ id: 4, origin: "BCN", dest: "FKB", carrier: "VY", dep_date: "2027-02-14", minutes: 40 }) },
     trips: [trip({ total: 42 }), trip({ trip_key: "b", total: 60, dest_in: "BCN", dest_out: "BCN", out_date: "2027-02-12", ret_date: "2027-02-14", out_ids: [3], ret_ids: [4] }), trip({ trip_key: "dear", total: 300 })],
   });
-  const open = (mode: "tunisia" | "explore", search: Record<string, string> = {}) => {
+  const open = (mode: "tunisia" | "explore", search: Record<string, string> = {}, over: Partial<SearchData> = {}) => {
     address.params = new URLSearchParams(search);
     window.history.replaceState(null, "", `/${mode}`);
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
     vi.stubGlobal("fetch", async () => ({ ok: false }));
     Element.prototype.scrollIntoView = () => {};
-    return render(<SearchView data={data(mode)} search={search} />);
+    return render(<SearchView data={{ ...data(mode), ...over }} search={search} />);
   };
   const cards = () => screen.queryAllByRole("article").map((c) => flat(c.getAttribute("aria-label")));
 
@@ -266,6 +287,28 @@ describe("search page", () => {
     expect(cards()).toEqual([]);
     expect(screen.getByRole("button", { name: /^Barcelona/ })).toBeTruthy();
   });
+  it("hides visited places in Explore until asked, then dims them", () => {
+    open("explore", {}, { visited: ["es:barcelona"] });
+    const grid = () => screen.queryAllByRole("button", { name: /^(Barcelona|London)/ }).map((b) => flat(b.textContent).split("United")[0].split("Spain")[0]);
+    expect(grid()).toEqual(["London"]);
+    const hide = screen.getByRole("checkbox", { name: /Hide visited/ }) as HTMLInputElement;
+    expect(hide.checked).toBe(true);
+    expect(flat(hide.parentElement?.textContent ?? "")).toBe("Hide visited(1)");
+    fireEvent.click(hide);
+    expect(grid()).toEqual(["London", "Barcelona"]);
+    const barcelona = screen.getByRole("button", { name: /^Barcelona/ });
+    expect(barcelona.closest("li")?.className).toContain("visited");
+    expect(barcelona.textContent).toContain("Spain · visited");
+  });
+  it("shows a visited place when it is asked for by name", () => {
+    open("explore", { place: "BCN" }, { visited: ["es:barcelona"] });
+    expect(cards()).toEqual(["FKB to Barcelona, 60 €, visited"]);
+  });
+  it("never hides anything in Tunisia", () => {
+    open("tunisia", {}, { visited: ["es:barcelona", "gb:london"] });
+    expect(cards()).toHaveLength(2);
+    expect(screen.queryByRole("checkbox", { name: /Hide visited/ })).toBeNull();
+  });
   it("has a way out of no results", () => {
     open("tunisia", { max: "10" });
     expect(screen.getByText("No trips match")).toBeTruthy();
@@ -288,6 +331,17 @@ describe("deals", () => {
     expect(flat(card(trip({ ...good, deal_label: "mistake" })).container.textContent)).toContain("possible mistake fare");
     cleanup();
     expect(flat(card(trip()).container.textContent)).not.toContain("usually"); // before the first run with the engine
+  });
+  it("names a bridge and dims a visited place", () => {
+    card(trip({ bridge: "Ascension Day", vacation_days: 1 }));
+    expect(screen.getByText("Bridge: Ascension Day + 1 vacation day")).toBeTruthy();
+    cleanup();
+    const [row] = buildRows([trip({ bridge: "Good Friday & Easter Monday", vacation_days: 2 })], { 1: fare({}), 2: back });
+    render(<TripCard row={row} watchId={2} airports={AIRPORTS} now={1e12} historyOf={() => undefined} visited />);
+    const article = screen.getByRole("article");
+    expect(article.className).toContain("visited");
+    expect(flat(article.getAttribute("aria-label"))).toBe("FKB to London, 1.234 €, visited");
+    expect(screen.getByText("Bridge: Good Friday & Easter Monday + 2 vacation days")).toBeTruthy();
   });
   it("shows a return ticket as one booking without half prices", () => {
     const { container } = card(trip({ total: 41.98, kind: "bundle" }), { 1: [], 2: [] }, [fare({ bundle: true, booking_url: "https://kiwi" }), { ...back, bundle: true, booking_url: "https://kiwi" }]);
@@ -317,7 +371,7 @@ describe("deals", () => {
   });
   it("puts the deal on map pills", () => {
     const place = { code: "BKK", city: "Bangkok", at: [100, 13] as [number, number], price: 490, under: true, n: 3, pct: 45.3 };
-    render(<PricePill cluster={{ id: "BKK", at: place.at, price: 490, under: true, pct: 45.3, places: [place] }} selected={false} onClick={() => {}} />);
+    render(<PricePill cluster={{ id: "BKK", at: place.at, price: 490, under: true, pct: 45.3, visited: false, places: [place] }} selected={false} onClick={() => {}} />);
     expect(flat(screen.getByRole("button").textContent)).toBe("490 €−45 %");
     expect(flat(screen.getByRole("button").getAttribute("aria-label"))).toContain("−45 % below usual");
   });
@@ -346,5 +400,48 @@ describe("world watch editor", () => {
   it("gives Tunisia its own alert limit", () => {
     render(<WatchEditor id={1} initial={newWatch("tunisia")} origins={origins} />);
     expect((screen.getByLabelText(/Alert below/) as HTMLInputElement).value).toBe("80");
+  });
+});
+
+describe("visited places", () => {
+  const P = [
+    { metro: "ro:bucharest", city: "Bucharest", country: "Romania", cc: "RO", lat: 44.5, lon: 26.1, airports: ["BBU", "OTP"] },
+    { metro: "ro:cluj-napoca", city: "Cluj-Napoca", country: "Romania", cc: "RO", lat: 46.8, lon: 23.7, airports: ["CLJ"] },
+    { metro: "de:düsseldorf", city: "Düsseldorf", country: "Germany", cc: "DE", lat: 51.3, lon: 6.8, airports: ["DUS", "NRN"] },
+  ];
+  const view = (initial: string[] = ["ro:bucharest"]) => {
+    vi.stubGlobal("fetch", async () => ({ ok: false }));
+    saved.calls = [];
+    saved.ok = true;
+    return render(<VisitedView places={P} initial={initial} codes={{}} />);
+  };
+  const listed = () => [...(screen.getByRole("heading", { name: /^Visited/ }).nextElementSibling?.querySelectorAll("li") ?? [])].map((li) => flat(li.textContent));
+
+  it("finds a city by an airport code and marks it", async () => {
+    view([]);
+    fireEvent.change(screen.getByPlaceholderText("City, country or airport code"), { target: { value: "nrn" } });
+    fireEvent.click(screen.getByRole("button", { name: "Mark visited" }));
+    expect(listed()).toEqual(["Düsseldorf, Germany"]);
+    await vi.waitFor(() => expect(saved.calls).toEqual([[["de:düsseldorf"], true]]));
+  });
+  it("removes from the list and undoes what was not saved", async () => {
+    view();
+    expect(listed()).toEqual(["Bucharest, Romania"]);
+    saved.ok = false;
+    fireEvent.click(screen.getByRole("button", { name: "Remove Bucharest" }));
+    await vi.waitFor(() => expect(screen.getByRole("status").textContent).toBe("Not saved."));
+    expect(listed()).toEqual(["Bucharest, Romania"]);
+  });
+  it("marks a whole country after asking", async () => {
+    view();
+    const ask = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    fireEvent.change(screen.getByPlaceholderText("City, country or airport code"), { target: { value: "roman" } });
+    fireEvent.click(screen.getByRole("button", { name: "Mark all" }));
+    expect(listed()).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Mark all" }));
+    expect(ask.mock.calls.map((c) => c[0])).toEqual(["Mark all 2 places in Romania as visited?", "Mark all 2 places in Romania as visited?"]);
+    expect(listed()).toEqual(["Bucharest, Romania", "Cluj-Napoca, Romania"]);
+    await vi.waitFor(() => expect(saved.calls).toEqual([[["ro:bucharest", "ro:cluj-napoca"], true]]));
+    expect(screen.getByRole("button", { name: "Remove all" })).toBeTruthy();
   });
 });

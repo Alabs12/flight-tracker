@@ -160,7 +160,7 @@ def test_run_over_recorded_responses_builds_real_trips(conn):
 
 
 def store_tunisia(conn, out=32.0, back=43.0, now=NOW):
-    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-13", out, "day", "google"), fare("NBE-BSL", "2027-01-17", back, "day", "google")], now)
+    db.upsert_fares(conn, [fare("BSL-NBE", "2027-01-14", out, "day", "google"), fare("NBE-BSL", "2027-01-17", back, "day", "google")], now)
 
 
 def test_tunisia_alert_and_no_repeats_across_runs(conn):
@@ -169,21 +169,21 @@ def test_tunisia_alert_and_no_repeats_across_runs(conn):
         runner(conn, now=now, telegram=telegram).run("recompute")
         return [m["text"] for m in telegram.messages]
 
-    store_tunisia(conn, 25, 25)  # 50 plus 3 vacation days = 80: just in
+    store_tunisia(conn, 30, 30)  # 60 plus 2 vacation days = 80: just in
     first = deals(NOW)
-    assert len(first) == 1 and "🇹🇳 <b>TUNISIA</b>" in first[0] and "Total <b>50 €</b>" in first[0] and "usually" not in first[0]
+    assert len(first) == 1 and "🇹🇳 <b>TUNISIA</b>" in first[0] and "Total <b>60 €</b>" in first[0] and "usually" not in first[0]
     assert deals(NOW + timedelta(hours=1)) == []
-    store_tunisia(conn, 15.5, 25, NOW + timedelta(hours=2))  # 9.50 cheaper: not enough
+    store_tunisia(conn, 20.5, 30, NOW + timedelta(hours=2))  # 9.50 cheaper: not enough
     assert deals(NOW + timedelta(hours=2)) == []
-    store_tunisia(conn, 15, 25, NOW + timedelta(hours=3))  # 10 cheaper
+    store_tunisia(conn, 20, 30, NOW + timedelta(hours=3))  # 10 cheaper
     assert len(deals(NOW + timedelta(hours=3))) == 1
     store_tunisia(conn, 60, 43, NOW + timedelta(hours=4))
-    store_tunisia(conn, 15, 25, NOW + timedelta(hours=5))  # back at an already reported price
+    store_tunisia(conn, 20, 30, NOW + timedelta(hours=5))  # back at an already reported price
     assert deals(NOW + timedelta(hours=5)) == []
 
 
 def test_tunisia_above_its_limit_stays_silent_even_when_it_is_a_deal(conn):
-    store_tunisia(conn, 32, 43)  # 75 plus 3 days = 105
+    store_tunisia(conn, 32, 43)  # 75 plus 2 days = 95
     telegram = FakeTelegram()
     runner(conn, telegram=telegram).run("recompute")
     assert telegram.messages == []
@@ -361,8 +361,10 @@ class KiwiWorld(httpx.BaseTransport):
         return ReplayTransport(FIXTURES / "nothing").handle_request(request)
 
 
-def world_only(conn):
+def world_only(conn, visited: bool = False):
     conn.execute("UPDATE watches SET active = (mode = 'world')")
+    if not visited:
+        conn.execute("DELETE FROM visited")
     conn.execute("""INSERT INTO app_settings (key, value) VALUES ('max_requests', '{"kiwi": 100}')""")
 
 
@@ -425,6 +427,19 @@ def test_a_lead_is_looked_up_reported_once_and_shown_with_its_flights(conn):
     quiet = FakeTelegram()
     runner(conn, telegram=quiet, transport=KiwiWorld(), only=["kiwi"], now=NOW + timedelta(hours=2)).run()
     assert quiet.messages == []
+
+
+def test_seeded_visited_places_are_never_looked_up_nor_reported(conn):
+    assert {r["metro"] for r in conn.execute("SELECT metro FROM visited")} == {"hu:budapest", "ro:bucharest", "hr:zagreb"}
+    assert {r["iata"] for r in conn.execute("SELECT iata FROM airports WHERE metro = 'ro:bucharest'")} >= {"OTP"}
+    world_only(conn, visited=True)
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('world_sweeps_per_run', '0'), ('world_details_per_run', '1')")
+    db.save_offers(conn, "kiwi:sweep:near:0:x", [zag_offer(43)], NOW)
+    telegram, transport = FakeTelegram(), KiwiWorld()
+    runner(conn, telegram=telegram, transport=transport, only=["kiwi"]).run()
+    runner(conn, telegram=telegram, transport=transport, only=["kiwi"], now=NOW + timedelta(hours=1)).run()
+    assert transport.asked == [] and telegram.messages == []
+    assert one(conn, "SELECT count(*) FROM trip_cache WHERE dest_in = 'ZAG'") == 1  # still shown in the app, dimmed there
 
 
 def zag_offer(price):

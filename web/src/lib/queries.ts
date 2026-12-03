@@ -3,7 +3,7 @@ import { cache } from "react";
 import { sql } from "./db";
 import { mergeSeries, type Point, type Series } from "./history";
 import type { SearchTrip } from "./search";
-import type { Airport, Fare, Trip, Watch } from "./types";
+import type { Airport, Fare, Place, Trip, Watch } from "./types";
 
 const watchColumns = () => sql()`
   id, name, mode, origins, dests, date_from::text, date_to::text, nights_min, nights_max, patterns,
@@ -22,7 +22,7 @@ export async function getWatch(userId: number, id: number): Promise<Watch | null
 }
 
 export const getAirports = cache(async (): Promise<Record<string, Airport>> => {
-  const rows = await sql()<Airport[]>`SELECT iata, city, country, country_code, lat, lon, tz FROM airports`;
+  const rows = await sql()<Airport[]>`SELECT iata, city, country, country_code, lat, lon, tz, metro FROM airports`;
   return Object.fromEntries(rows.map((r) => [r.iata, r]));
 });
 
@@ -38,7 +38,7 @@ const tripColumns = () => sql()`
   t.out_date::text, t.ret_date::text, t.nights, t.pattern, t.total_eur::float8 AS total,
   t.max_allowed_eur::float8 AS max_allowed, t.open_jaw, t.self_transfer, t.stops,
   t.out_fare_ids::int[] AS out_ids, t.ret_fare_ids::int[] AS ret_ids, t.warnings,
-  t.kind, t.band, t.offer, t.expected_eur::float8 AS expected, t.deal_pct::float8, t.deal_score::float8, t.deal_label`;
+  t.kind, t.band, t.offer, t.expected_eur::float8 AS expected, t.deal_pct::float8, t.deal_score::float8, t.deal_label, t.bridge`;
 
 /** Every upcoming trip of a watch (at most max_cached_trips, 6000). The page filters them itself. */
 export async function getTrips(watchId: number): Promise<SearchTrip[]> {
@@ -156,4 +156,20 @@ export async function getUsers(): Promise<{ id: number; name: string; chat: stri
   return sql()`
     SELECT id, name, telegram_chat_id AS chat, is_owner AS "isOwner", active, password_hash IS NOT NULL AS "hasPassword"
     FROM users ORDER BY id`;
+}
+
+/** Every city we know, origins excluded: what can be marked as visited. */
+export async function getPlaces(): Promise<Place[]> {
+  return sql()<Place[]>`
+    SELECT metro, min(coalesce(metro_city, city)) AS city, min(country) AS country, min(country_code) AS cc,
+           avg(lat)::float8 AS lat, avg(lon)::float8 AS lon, array_agg(iata::text ORDER BY iata) AS airports
+    FROM airports
+    WHERE metro NOT IN (SELECT metro FROM airports WHERE is_origin)
+    GROUP BY metro ORDER BY 2`;
+}
+
+/** Metro keys this person has been to. */
+export async function getVisited(userId: number): Promise<string[]> {
+  const rows = await sql()<{ metro: string }[]>`SELECT metro FROM visited WHERE owner = ${userId} ORDER BY metro`;
+  return rows.map((r) => r.metro);
 }

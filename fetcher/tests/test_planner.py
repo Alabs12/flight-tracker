@@ -266,8 +266,9 @@ def test_fewer_sources_share_the_whole_time():
 DESTS = {"mid": [f"M{i:02d}" for i in range(50)], "far": [f"F{i:02d}" for i in range(75)]}
 
 
-def world_tasks(**kw):
-    return [t for t in build_tasks(plan([world(**kw.pop("watch", {}))], world_dests=DESTS, **kw)) if t.kind == "kiwi_sweep"]
+def world_tasks(bridges: bool = False, **kw):
+    tasks = [t for t in build_tasks(plan([world(**kw.pop("watch", {}))], world_dests=DESTS, **kw)) if t.kind == "kiwi_sweep"]
+    return [t for t in tasks if (":bridge:" in t.key) == bridges]
 
 
 def test_every_band_is_swept_for_every_week_of_the_next_twelve_months():

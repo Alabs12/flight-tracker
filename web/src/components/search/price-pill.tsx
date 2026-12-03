@@ -13,9 +13,10 @@ export function PricePill({ cluster, selected, dim = false, onClick }: { cluster
       className="price-pill"
       data-tone={cluster.under ? "good" : undefined}
       data-dim={dim || undefined}
+      data-visited={cluster.visited || undefined}
       aria-pressed={selected}
       title={names}
-      aria-label={more ? `${more + 1} destinations from ${euroShort(cluster.price)}: ${names}` : `${first.city}, from ${euroShort(cluster.price)}, ${first.n} trip${first.n === 1 ? "" : "s"}${deal && `, ${deal} below usual`}`}
+      aria-label={more ? `${more + 1} destinations from ${euroShort(cluster.price)}: ${names}` : `${first.city}, from ${euroShort(cluster.price)}, ${first.n} trip${first.n === 1 ? "" : "s"}${deal && `, ${deal} below usual`}${cluster.visited ? ", visited" : ""}`}
       onClick={onClick}
     >
       {selected && <span>{first.city}</span>}

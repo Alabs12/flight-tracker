@@ -1,28 +1,14 @@
 "use client";
 
 import "maplibre-gl/dist/maplibre-gl.css";
-import * as maplibregl from "maplibre-gl";
-import type { GeoJSONSource, Map as MapLibre, StyleSpecification } from "maplibre-gl";
+import type { GeoJSONSource, Map as MapLibre } from "maplibre-gl";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { MapData } from "@/lib/map-data";
-import { boundsOf, CLUSTER_MAX_ZOOM, clusterPlaces, DEFAULT_BOUNDS, restyle, WORLD_BOUNDS, type LonLat } from "@/lib/trip-map";
+import { calm, GIVE_UP_MS, loadStyle, maplibregl } from "@/lib/map-style";
+import { boundsOf, CLUSTER_MAX_ZOOM, clusterPlaces, DEFAULT_BOUNDS, WORLD_BOUNDS, type LonLat } from "@/lib/trip-map";
 import { House } from "../icons";
 import { PricePill } from "./price-pill";
-
-// MapLibre's worker is a file of its own; the bundler puts it next to the app's other files.
-maplibregl.setWorkerUrl(new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).toString());
-
-const STYLE = "https://tiles.openfreemap.org/styles/dark";
-const GIVE_UP_MS = 12_000;
-
-const calm = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-async function loadStyle(signal: AbortSignal): Promise<StyleSpecification> {
-  const response = await fetch(STYLE, { signal: AbortSignal.any([signal, AbortSignal.timeout(8000)]) });
-  if (!response.ok) throw new Error(`style ${response.status}`);
-  return restyle(await response.json()) as StyleSpecification;
-}
 
 /** Keeps React content on a map position. */
 function Pin({ map, at, z, children }: { map: MapLibre; at: LonLat; z: number; children: ReactNode }) {

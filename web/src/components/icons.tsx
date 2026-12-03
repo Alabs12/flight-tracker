@@ -30,6 +30,7 @@ export const FilterIcon = icon(<path d="M4 6h16M7 12h10M10 18h4" />, 18);
 export const Warning = icon(<><path d="M12 4l9 16H3L12 4z" /><path d="M12 10v4M12 17v.01" /></>, 16);
 export const External = icon(<><path d="M14 4h6v6M20 4l-9 9" /><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" /></>, 16);
 export const House = icon(<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5" />, 10);
+export const Globe = icon(<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.5 2.6 3.5 5.4 3.5 8.5s-1 5.9-3.5 8.5c-2.5-2.6-3.5-5.4-3.5-8.5s1-5.9 3.5-8.5z" /></>, 18);
 
 /** The app's own mark. */
 export function Plane({ size = 20, className }: { size?: number; className?: string }) {

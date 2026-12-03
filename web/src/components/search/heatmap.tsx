@@ -4,6 +4,7 @@ import { useRef } from "react";
 import { monthGrids } from "@/lib/dates";
 import { day, euroShort, monthName } from "@/lib/format";
 import { heatStep } from "@/lib/history";
+import { holidayOn } from "@/lib/holidays";
 import type { DayPrice } from "@/lib/search";
 import { Left, Right } from "../icons";
 
@@ -20,7 +21,7 @@ export function Heatmap({ from, prices, selected, onSelect }: { from: string; pr
   return (
     <section className="card p-4" aria-label="Calendar of cheapest prices">
       <div className="mb-2 flex min-h-11 items-center justify-between gap-3">
-        <p className="text-sm text-muted">Cheapest trip per departure day. Green is cheapest.</p>
+        <p className="text-sm text-muted">Cheapest trip per departure day. Green is cheapest, <span className="holiday-mark" aria-hidden /> a holiday in Baden-Württemberg.</p>
         {months.length > 1 && (
           <span className="-mr-2 flex">
             <button type="button" className="icon-btn" aria-label="Earlier month" onClick={() => step(-1)}><Left /></button>
@@ -38,17 +39,25 @@ export function Heatmap({ from, prices, selected, onSelect }: { from: string; pr
                 if (!d) return <span key={i} />;
                 const cell = byDate.get(d);
                 const number = Number(d.slice(8));
-                if (!cell) return <span key={d} className="flex h-11 items-start justify-center pt-1.5 text-[0.6875rem] text-muted opacity-50">{number}</span>;
+                const holiday = holidayOn(d);
+                const mark = holiday && <span className="holiday-mark absolute right-1 top-1" aria-hidden />;
+                if (!cell)
+                  return (
+                    <span key={d} className="relative flex h-11 items-start justify-center pt-1.5 text-[0.6875rem] text-muted" title={holiday} aria-label={holiday ? `${day(d)}, holiday: ${holiday}` : undefined}>
+                      <span className="opacity-50">{number}</span>{mark}
+                    </span>
+                  );
                 const heat = heatStep(cell.price, sorted);
                 const on = d === selected;
                 return (
                   <button
-                    key={d} type="button" aria-pressed={on} aria-label={`${day(d)}, from ${euroShort(cell.price)}`} data-heat={heat} onClick={() => onSelect(on ? null : d)}
-                    className={`flex h-11 flex-col items-center justify-center rounded-lg leading-tight hover:ring-1 hover:ring-accent ${heat === 4 ? "text-good" : ""} ${on ? "ring-2 !ring-accent" : ""}`}
+                    key={d} type="button" aria-pressed={on} aria-label={`${day(d)}, from ${euroShort(cell.price)}${holiday ? `, holiday: ${holiday}` : ""}`} title={holiday} data-heat={heat} onClick={() => onSelect(on ? null : d)}
+                    className={`relative flex h-11 flex-col items-center justify-center rounded-lg leading-tight hover:ring-1 hover:ring-accent ${heat === 4 ? "text-good" : ""} ${on ? "ring-2 !ring-accent" : ""}`}
                     style={{ background: SHADES[heat] }}
                   >
                     <span className={`text-[0.6875rem] ${heat === 4 ? "" : "text-muted"}`}>{number}</span>
                     <span className="text-xs font-bold">{Math.round(cell.price)}</span>
+                    {mark}
                   </button>
                 );
               })}

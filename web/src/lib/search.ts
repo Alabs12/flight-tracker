@@ -145,6 +145,13 @@ export function matches(row: Row, f: Filters, countryOf: CountryOf, skip: readon
 
 export const applyFilters = (rows: Row[], f: Filters, countryOf: CountryOf, skip: readonly FilterKey[] = []) => rows.filter((r) => matches(r, f, countryOf, skip));
 
+/** Places already visited are left out, unless they are asked for: "Show visited", or chosen as destination or place. */
+export function hideVisited(rows: Row[], f: Filters, seen: (iata: string) => boolean): Row[] {
+  if (f.showVisited) return rows;
+  const asked = new Set([...f.dests, ...(f.place ? [f.place] : [])]);
+  return rows.filter((r) => asked.has(r.trip.dest_in) || asked.has(r.trip.dest_out) || !seen(r.trip.dest_in));
+}
+
 // --- sorting ------------------------------------------------------------------------------------------
 
 const byPrice = (a: Row, b: Row) => a.trip.total - b.trip.total || a.trip.vacation_days - b.trip.vacation_days || a.trip.out_date.localeCompare(b.trip.out_date) || a.id.localeCompare(b.id);

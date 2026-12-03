@@ -33,7 +33,7 @@ How one run works (`fetcher/src/flight_tracker/runner.py`):
 3. Prices are stored; `fare_history` gets a row only when a price changes. Fares that a new answer contradicts are retired.
 4. Google result pages add flight times for the cheapest trips, and stand in for Tunisia routes whose calendar failed.
 5. World: Kiwi sweeps (one price per city and week) and return tickets for the best finds.
-6. The same flight from several sources becomes one fare at the cheapest price. `trips.py` builds the trips of every watch, `deals.py` rates them, `alerts.py` picks the one message of the run, `telegram.py` sends it.
+6. The same flight from several sources becomes one fare at the cheapest price. `trips.py` builds the trips of every watch, `deals.py` rates them, `alerts.py` picks the one message of the run (Tunisia, then World, then short trips; never a visited place), `telegram.py` sends it.
 
 ## Local development
 

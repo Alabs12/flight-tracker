@@ -46,7 +46,7 @@ Built with Claude Code. Hosting: Vercel Hobby (web) + GitHub Actions (fetcher) +
 | Bot protection | **No workarounds**: no stealth or headless-browser tricks, no captcha solving, no proxy or IP rotation, no faked identities. A site that blocks plain requests is not used (Ala, 2026-11-30). |
 | Explore sorting & price | Always sort **cheapest first**. Default max **€120 per trip (return)**, configurable per watch, can go much lower (e.g. €50). |
 | Work end & half days | Normal finish **16:00**. Sometimes Ala can work a **half day**, which counts as 0.5 vacation day. |
-| Alerts timing | **One Telegram message per run** with the best new deal, any time, no cap. *(Changed by Ala on 2026-12-01, was: one message per deal)* |
+| Alerts timing | **One Telegram message per run** with the best new deal, any time, no cap. Order: Tunisia under 3 vacation days → World to a place not visited yet (region boost) → short trip under 1 vacation day. *(Changed by Ala on 2026-12-01 and 2026-12-03, was: one message per deal)* |
 | Currency / pax | EUR, 1 adult (make pax count a setting for later) |
 
 ---
@@ -286,6 +286,14 @@ Each phase ends with a short demo to Ala (screenshot or Telegram message) before
 | Deal score, labels, "usually" | ☑ tested; prior calibrated on stored fares; ☐ calibrate again after some weeks |
 | One message per run | ☑ tested against a fake Telegram; ☐ first real one |
 | Weekend / World switch, worldwide "To" and map | ☑ in Chrome with real data; ☐ on Vercel |
+
+### ☑ Phase 9: Visited places, priorities, bridges (2026-12-03)
+
+| Part | State |
+|---|---|
+| Visited map (Settings → Visited places), metro areas, hidden and dimmed in Explore | ☑ tested; ☑ in Chrome with the local data |
+| New message order, region boost | ☑ tested; ☐ first real message |
+| Bridge trips: labels, boost, Explore pattern, World sweeps, holidays on the calendars | ☑ tested; ☐ no bridge in the stored prices yet (they hold no holiday week); first World holiday sweeps come with the next runs |
 
 ---
 

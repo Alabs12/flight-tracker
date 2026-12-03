@@ -13,7 +13,30 @@ from .models import OriginTimes
 
 @lru_cache(maxsize=1)
 def bw_holidays() -> holidays.HolidayBase:
-    return holidays.country_holidays("DE", subdiv="BW")
+    """Public holidays of Baden-Württemberg, English names. Checked for 2026 to 2028 (tests/test_bridges.py)."""
+    return holidays.country_holidays("DE", subdiv="BW", language="en_US")
+
+
+def weekday_holidays(first: date, last: date) -> list[tuple[date, str]]:
+    """Holidays from `first` to `last` that fall on a Monday to Friday: the ones that save a vacation day."""
+    days = bw_holidays()
+    found = []
+    day = first
+    while day <= last:
+        if day.weekday() < 5 and day in days:
+            found.append((day, str(days.get(day))))
+        day += timedelta(days=1)
+    return found
+
+
+def bridge(out_date: date, back: date, vacation_days: float, max_days: float = 2) -> str:
+    """Holiday name(s) when a trip spans a weekday holiday and costs 0.5 to `max_days` vacation days, else "".
+
+    "Bridge: Ascension Day + 1 vacation day" is a trip that the holiday made cheap in vacation days. A trip that
+    costs no vacation day at all is a plain long weekend, one with more days a holiday trip."""
+    if not 0 < vacation_days <= max_days:
+        return ""
+    return " & ".join(dict.fromkeys(name for _, name in weekday_holidays(out_date, back)))
 
 
 def is_working_day(day: date) -> bool:

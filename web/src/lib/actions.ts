@@ -204,3 +204,19 @@ export async function saveUser(_prev: Result, form: FormData): Promise<Result> {
   revalidatePath("/settings");
   return { ok: true, message: id === me.id ? "Saved." : `Saved ${name}.` };
 }
+
+// --- visited places ----------------------------------------------------------------------------------
+
+/** Marks places (metro keys such as "ro:bucharest") as visited, or not any more. Keys no airport has are ignored. */
+export async function setVisited(metros: string[], on: boolean): Promise<Result> {
+  const user = await requireUser();
+  const keys = [...new Set(Array.isArray(metros) ? metros.filter((m) => typeof m === "string" && m.length > 3 && m.length <= 120) : [])].slice(0, 3000);
+  if (!keys.length || typeof on !== "boolean") return { ok: false, message: "Nothing to change." };
+  const s = sql();
+  if (on)
+    await s`INSERT INTO visited (owner, metro) SELECT ${user.id}, metro FROM airports WHERE metro = ANY(${keys}::text[]) GROUP BY metro ON CONFLICT DO NOTHING`;
+  else await s`DELETE FROM visited WHERE owner = ${user.id} AND metro = ANY(${keys}::text[])`;
+  revalidatePath("/explore");
+  revalidatePath("/settings/visited");
+  return { ok: true, message: `${keys.length === 1 ? "1 place" : `${keys.length} places`} ${on ? "marked as visited" : "removed"}.` };
+}

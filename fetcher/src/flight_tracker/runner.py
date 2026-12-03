@@ -15,7 +15,7 @@ import httpx
 import psycopg
 
 from . import db
-from .alerts import Pick, choose
+from .alerts import Pick, Taste, choose
 from .config import AppConfig, Env
 from .deals import Engine
 from .fx import Fx, fetch_ecb
@@ -251,7 +251,7 @@ class Runner:
             self._plan = PlanInput(
                 today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
                 origin_times=db.load_origin_times(self.conn), core_origins=core, cheapest=direct, connecting=connecting,
-                state=db.load_fetch_state(self.conn), leads=db.load_leads(self.conn, self.now, LEADS), world_dests=db.load_world_dests(self.conn),
+                state=db.load_fetch_state(self.conn), leads=db.load_leads(self.conn, self.now, LEADS, self.config.bridge_boost), world_dests=db.load_world_dests(self.conn),
             )  # fmt: skip
         return self._plan
 
@@ -633,7 +633,10 @@ class Runner:
         for watch, trips in computed:
             if watch.alerts_enabled:
                 per_owner.setdefault(watch.owner, []).append((watch, trips))
-        picks = {owner: choose(watches, db.alerts_of(self.conn, owner), self.config) for owner, watches in per_owner.items()}
+        picks = {
+            owner: choose(watches, db.alerts_of(self.conn, owner), self.config, Taste(self.airports, frozenset(db.visited_of(self.conn, owner))))
+            for owner, watches in per_owner.items()
+        }
         found = {owner: pick for owner, pick in picks.items() if pick is not None}
         self.result.alerts_new = len(found)
         if not found:

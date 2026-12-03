@@ -6,6 +6,7 @@ import { PriceChart } from "@/components/price-chart";
 import { AirlineBadge, Note } from "@/components/search/journey";
 import { requireUser } from "@/lib/auth";
 import type { Search } from "@/lib/filters";
+import { bridgeText } from "@/lib/holidays";
 import { ago, airline, dayYear, DEAL_LABELS, dealText, euro, euroShort, legTime, priceChange, sourceList, sourceName, stamp, usually, vacation } from "@/lib/format";
 import { combine } from "@/lib/history";
 import { getAirports, getAlertsFor, getFares, getHistory, getTripVariants, getWatch } from "@/lib/queries";
@@ -14,7 +15,7 @@ import { watchPath } from "@/lib/watch-schema";
 
 export const metadata = { title: "Trip" };
 
-const REASONS: Record<string, string> = { tunisia: "Tunisia deal", mistake: "possible mistake fare", world: "World deal", weekend: "Weekend deal", under_max: "under max", all_time_low: "all-time low", big_drop: "big drop" };
+const REASONS: Record<string, string> = { tunisia: "Tunisia deal", mistake: "possible mistake fare", world: "World deal", short: "Short trip", weekend: "Weekend deal", under_max: "under max", all_time_low: "all-time low", big_drop: "big drop" };
 
 export default async function TripPage({ searchParams }: { searchParams: Promise<Search> }) {
   const search = await searchParams;
@@ -68,6 +69,7 @@ export default async function TripPage({ searchParams }: { searchParams: Promise
         title={name(trip.dest_in)}
         detail={[
           trip.pattern,
+          trip.bridge && `${bridgeText(trip.bridge, trip.vacation_days)}.`,
           trip.origin !== trip.return_to && `You leave from ${name(trip.origin)} and come back to ${name(trip.return_to)}.`,
           trip.dest_in !== trip.dest_out && `You land at ${name(trip.dest_in)} and fly back from ${name(trip.dest_out)}.`,
         ].filter(Boolean).join(" ")}

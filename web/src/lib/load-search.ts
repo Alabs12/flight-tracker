@@ -4,11 +4,11 @@ import { todayBerlin } from "./dates";
 import { flightMinutes } from "./duration";
 import { parseFilters, type Search } from "./filters";
 import { project, projectWorld } from "./map";
-import { getAirports, getFares, getLastRun, getTrips, getWatches } from "./queries";
+import { getAirports, getFares, getLastRun, getTrips, getVisited, getWatches } from "./queries";
 import type { SearchFare, SearchTrip } from "./search";
 import type { OfferLeg, Watch } from "./types";
 
-export type SearchAirport = { city: string; country: string; cc: string; lat: number; lon: number; /** position on the simple map */ flat: [number, number] };
+export type SearchAirport = { city: string; country: string; cc: string; lat: number; lon: number; /** position on the simple map */ flat: [number, number]; metro: string };
 
 export type SearchData = {
   mode: Watch["mode"];
@@ -17,6 +17,8 @@ export type SearchData = {
   trips: SearchTrip[];
   fares: Record<number, SearchFare>;
   airports: Record<string, SearchAirport>;
+  /** Metro keys of the places this person has visited (Settings → Visited). */
+  visited: string[];
   lastRun: number | null;
   today: string;
   now: number;
@@ -36,7 +38,7 @@ const offerFare = (id: number, l: OfferLeg): SearchFare => ({
 export async function loadSearch(mode: Watch["mode"], search: Search): Promise<SearchData | null> {
   const user = await requireUser();
   const wanted = parseFilters(search).watch;
-  const [watches, all, lastRun] = await Promise.all([getWatches(user.id, mode), getAirports(), getLastRun()]);
+  const [watches, all, lastRun, visited] = await Promise.all([getWatches(user.id, mode), getAirports(), getLastRun(), getVisited(user.id)]);
   const watch = watches.find((w) => w.id === wanted) ?? watches[0];
   if (!watch) return null;
   const trips = (await getTrips(watch.id)).map((t) => (t.kind === "offer" ? { ...t, stops: -1 } : t)); // stops not known
@@ -73,9 +75,10 @@ export async function loadSearch(mode: Watch["mode"], search: Search): Promise<S
     airports: Object.fromEntries(
       [...codes].flatMap((code) => {
         const a = all[code];
-        return a ? [[code, { city: a.city, country: a.country, cc: a.country_code, lat: a.lat, lon: a.lon, flat: (mode === "world" ? projectWorld : project)(a.lon, a.lat) }]] : [];
+        return a ? [[code, { city: a.city, country: a.country, cc: a.country_code, lat: a.lat, lon: a.lon, flat: (mode === "world" ? projectWorld : project)(a.lon, a.lat), metro: a.metro }]] : [];
       }),
     ),
+    visited,
     lastRun: lastRun?.finished_at ? lastRun.finished_at.getTime() : null,
     today: todayBerlin(),
     now: Date.now(),

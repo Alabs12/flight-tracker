@@ -16,7 +16,7 @@ const fare = (over: Partial<SearchFare>): number => {
 };
 const trip = (key: string, out: number[], ret: number[], over: Partial<SearchTrip>): SearchTrip => ({
   trip_key: key, vacation_days: 0, vacation_estimated: false, origin: "BSL", dest_in: "BCN", dest_out: "BCN", return_to: "BSL", out_date: "2027-02-05", ret_date: "2027-02-07", nights: 2,
-  pattern: "Fri→Sun", total: 60, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: out, ret_ids: ret, warnings: [], kind: "legs", band: "", offer: null, expected: null, deal_pct: null, deal_score: null, deal_label: "", ...over,
+  pattern: "Fri→Sun", total: 60, max_allowed: 120, open_jaw: false, self_transfer: false, stops: 0, out_ids: out, ret_ids: ret, warnings: [], kind: "legs", band: "", offer: null, expected: null, deal_pct: null, deal_score: null, deal_label: "", bridge: "", ...over,
 });
 
 const back = (over: Partial<SearchFare> = {}) => fare({ origin: "BCN", dest: "BSL", dep_date: "2027-02-07", dep_time: "20:00:00", arr_date: "2027-02-07", arr_time: "21:40:00", ...over });
@@ -150,7 +150,7 @@ describe("what the filters offer", () => {
     expect(destinations(ROWS, { ...NONE, place: "BCN" }, countryOf)).toHaveLength(4); // the others stay on the map
   });
   it("turns them into map places", () => {
-    const airports = { BSL: { city: "Basel", country: "Switzerland", cc: "CH", lat: 47.6, lon: 7.5, flat: [1, 2] as [number, number] }, BCN: { city: "Barcelona", country: "Spain", cc: "ES", lat: 41.3, lon: 2.1, flat: [3, 4] as [number, number] } };
+    const airports = { BSL: { city: "Basel", country: "Switzerland", cc: "CH", lat: 47.6, lon: 7.5, flat: [1, 2] as [number, number], metro: "ch:basel" }, BCN: { city: "Barcelona", country: "Spain", cc: "ES", lat: 41.3, lon: 2.1, flat: [3, 4] as [number, number], metro: "es:barcelona" } };
     const m = mapData(["BSL", "XXX"], destinations(ROWS, NONE, countryOf), ROWS, fares, airports, "BCN");
     expect([m.home.length, m.places.map((p) => [p.code, p.price]), m.paths.length]).toEqual([1, [["BCN", 60]], 1]);
   });
@@ -199,7 +199,7 @@ describe("the address", () => {
   it("round-trips every filter", () => {
     const f: Filters = {
       trip: "weekend", watch: 2, origins: ["BSL", "SXB"], dests: ["TUN"], countries: ["ES"], patterns: ["Fri→Sun", "Thu→Sun"], nightsMin: 2, nightsMax: 4, maxVacation: 0.5, maxPrice: 80, date: "2027-02-05", week: "2027-02-05",
-      stops: [0, 1], airlines: ["FR", "U2"], departure: [1080, 1440], return: [0, 720], selfTransfer: false, group: true, view: "trips", map: false, calendar: true, place: "BCN", sort: "best",
+      stops: [0, 1], airlines: ["FR", "U2"], departure: [1080, 1440], return: [0, 720], selfTransfer: false, showVisited: true, group: true, view: "trips", map: false, calendar: true, place: "BCN", sort: "best",
     };
     const search: Record<string, string[]> = {};
     for (const [k, v] of new URLSearchParams(filterQuery(f))) (search[k] ??= []).push(v);

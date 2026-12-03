@@ -24,7 +24,7 @@ export function SimpleMap({ data, onSelect }: { data: MapData; onSelect: (code: 
       {inside.map((p) => {
         const on = p.code === data.selected;
         return (
-          <g key={p.code} role="button" tabIndex={0} aria-pressed={on} aria-label={`${p.city}, from ${euroShort(p.price)}`} className="cursor-pointer" onClick={() => onSelect(p.code)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onSelect(p.code)}>
+          <g key={p.code} role="button" tabIndex={0} aria-pressed={on} aria-label={`${p.city}, from ${euroShort(p.price)}${p.visited ? ", visited" : ""}`} className="cursor-pointer" opacity={p.visited && !on ? 0.5 : 1} onClick={() => onSelect(p.code)} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && onSelect(p.code)}>
             <circle cx={p.flat[0]} cy={p.flat[1]} r="28" fill="transparent" />
             <circle cx={p.flat[0]} cy={p.flat[1]} r="8" fill={on ? "var(--accent)" : p.under ? "var(--good)" : "var(--muted)"} />
             {(on || labelled.includes(p)) && <text x={p.flat[0] + 13} y={p.flat[1] + 7} fontSize="20" fontWeight="600" fill={p.under ? "var(--good)" : "var(--muted)"}>{euroShort(p.price)}</text>}

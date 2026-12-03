@@ -593,6 +593,27 @@
   .price-pill[data-dim]:not([data-tone]) {
     color: var(--muted);
   }
+  /* Places already visited: still there, but quiet. */
+  .price-pill[data-visited]:not([aria-pressed="true"]) {
+    opacity: 0.5;
+  }
+  .visited {
+    opacity: 0.55;
+    transition: opacity 140ms;
+  }
+  .visited:hover,
+  .visited:focus-within {
+    opacity: 1;
+  }
+  /* A Baden-Württemberg holiday on a calendar or price strip. */
+  .holiday-mark {
+    display: inline-block;
+    width: 0.375rem;
+    height: 0.375rem;
+    border-radius: 999px;
+    background: var(--accent);
+    vertical-align: middle;
+  }
   .home-marker {
     display: flex;
     align-items: center;
@@ -664,4 +685,17 @@
     transition: none !important;
     animation: none !important;
   }
+}
+
+.visited-popup .maplibregl-popup-content {
+  padding: 0.375rem 0.625rem;
+  border: 1px solid var(--line);
+  border-radius: 0.5rem;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 0.8125rem;
+  box-shadow: none;
+}
+.visited-popup .maplibregl-popup-tip {
+  display: none;
 }

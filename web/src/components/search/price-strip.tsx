@@ -4,6 +4,7 @@ import { useEffect, useRef } from "react";
 import { addDays } from "@/lib/dates";
 import { dayMonth, dayRange, euroShort, weekdayName } from "@/lib/format";
 import { heatStep } from "@/lib/history";
+import { cellHolidays } from "@/lib/holidays";
 import type { DayPrice } from "@/lib/search";
 import { Left, Right } from "../icons";
 
@@ -32,9 +33,10 @@ export function PriceStrip({ prices, by, all, selected, onSelect }: { prices: Da
           const label = by === "day" ? `${weekdayName(p.date)} ${dayMonth(p.date)}` : dayRange(p.date, addDays(p.date, 2));
           const cheap = heatStep(p.price, sorted) === 4;
           const on = p.date === selected;
+          const holidays = cellHolidays(p.date, by).join(", ");
           return (
-            <button key={p.date} type="button" className="strip-cell" data-chosen={on || undefined} data-cheap={cheap || undefined} aria-pressed={on} aria-label={`${label}, from ${euroShort(p.price)}, ${p.n} trip${p.n === 1 ? "" : "s"}`} onClick={() => onSelect(on ? null : p.date)}>
-              <span className={`text-[0.8125rem] ${on ? "text-ink" : "text-muted"}`}>{label}</span>
+            <button key={p.date} type="button" className="strip-cell" data-chosen={on || undefined} data-cheap={cheap || undefined} aria-pressed={on} title={holidays ? `Holiday: ${holidays}` : undefined} aria-label={`${label}, from ${euroShort(p.price)}, ${p.n} trip${p.n === 1 ? "" : "s"}${holidays && `, holiday: ${holidays}`}`} onClick={() => onSelect(on ? null : p.date)}>
+              <span className={`flex items-center gap-1 text-[0.8125rem] ${on ? "text-ink" : "text-muted"}`}>{label}{holidays && <span className="holiday-mark" aria-hidden />}</span>
               <span className={`text-[0.9375rem] font-bold ${cheap ? "text-good" : ""}`}>{euroShort(p.price)}</span>
             </button>
           );

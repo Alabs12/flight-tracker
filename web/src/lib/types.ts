@@ -109,6 +109,12 @@ export type Trip = {
   /** the same after penalties */
   deal_score: number | null;
   deal_label: DealLabel;
+  /** Holiday name(s) when the trip bridges a weekday holiday with 0.5 to 2 vacation days, else "". */
+  bridge: string;
 };
 
-export type Airport = { iata: string; city: string; country: string; country_code: string; lat: number; lon: number; tz: string };
+/** `metro`: airports of one city share it ("ro:bucharest"); visited places are stored by it. */
+export type Airport = { iata: string; city: string; country: string; country_code: string; lat: number; lon: number; tz: string; metro: string };
+
+/** A city (metro area) for the Visited page. */
+export type Place = { metro: string; city: string; country: string; cc: string; lat: number; lon: number; airports: string[] };

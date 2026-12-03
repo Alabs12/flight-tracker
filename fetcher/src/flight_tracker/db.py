@@ -89,8 +89,13 @@ def load_config(conn: Conn) -> AppConfig:
 
 
 def load_airports(conn: Conn) -> dict[str, AirportInfo]:
-    rows = conn.execute("SELECT iata, city, country, country_code, lat, lon, tz FROM airports")
+    rows = conn.execute("SELECT iata, city, country, country_code, lat, lon, tz, coalesce(metro_city, '') AS metro_city, metro FROM airports")
     return {r["iata"]: AirportInfo(**r) for r in rows}
+
+
+def visited_of(conn: Conn, owner: int) -> set[str]:
+    """Metro keys (models.metro_key) this person has been to."""
+    return {r["metro"] for r in conn.execute("SELECT metro FROM visited WHERE owner = %s", (owner,))}
 
 
 def load_origin_times(conn: Conn) -> dict[str, OriginTimes]:
@@ -556,17 +561,24 @@ def snapshot_offers(conn: Conn, now: datetime) -> None:
     )
 
 
-def load_leads(conn: Conn, now: datetime, limit: int) -> list[dict[str, Any]]:
-    """Best sweep finds of the last trip computation whose flights are not known yet, one per destination and band."""
+def load_leads(conn: Conn, now: datetime, limit: int, bridge_boost: float = 0) -> list[dict[str, Any]]:
+    """Best sweep finds of the last trip computation whose flights are not known yet, one per destination and band.
+    Places the owner has visited are never looked up: they never make a message."""
     rows = conn.execute(
-        """SELECT * FROM (
-               SELECT DISTINCT ON (watch_id, dest_in, band) watch_id, band, origin, dest_in AS dest, out_date, ret_date, total_eur, deal_score
-               FROM trip_cache WHERE kind = 'offer' AND out_date >= %s::date AND deal_score IS NOT NULL
-               ORDER BY watch_id, dest_in, band, deal_score DESC) x
-           ORDER BY deal_score DESC LIMIT %s""",
-        (now, limit),
+        f"""SELECT * FROM (
+               SELECT DISTINCT ON (c.watch_id, c.dest_in, c.band) c.watch_id, c.band, c.origin, c.dest_in AS dest, c.out_date, c.ret_date,
+                      c.total_eur, c.deal_score, c.deal_score + CASE WHEN c.bridge <> '' THEN %(boost)s ELSE 0 END AS rank
+               FROM trip_cache c JOIN watches w ON w.id = c.watch_id JOIN airports a ON a.iata = c.dest_in
+               WHERE c.kind = 'offer' AND c.out_date >= %(now)s::date AND c.deal_score IS NOT NULL
+                 AND NOT EXISTS (SELECT 1 FROM visited v WHERE v.owner = w.owner AND v.metro = {METRO_SQL})
+               ORDER BY c.watch_id, c.dest_in, c.band, rank DESC) x
+           ORDER BY rank DESC LIMIT %(limit)s""",
+        {"now": now, "limit": limit, "boost": bridge_boost},
     )
     return list(rows)
+
+
+METRO_SQL = "a.metro"
 
 
 def load_world_dests(conn: Conn) -> dict[str, list[str]]:
@@ -739,7 +751,7 @@ def save_trips(conn: Conn, watch_id: int, trips: Sequence[Trip], now: datetime) 
     columns = (
         "watch_id, trip_key, vacation_days, vacation_estimated, origin, dest_in, dest_out, return_to, out_date, ret_date, "
         "nights, pattern, total_eur, max_allowed_eur, open_jaw, self_transfer, stops, out_fare_ids, ret_fare_ids, warnings, computed_at, "
-        "kind, band, offer, expected_eur, deal_pct, deal_score, deal_label"
+        "kind, band, offer, expected_eur, deal_pct, deal_score, deal_label, bridge"
     )
     with conn.transaction(), conn.cursor() as cur:
         cur.execute("DELETE FROM trip_cache WHERE watch_id = %s", (watch_id,))
@@ -750,7 +762,7 @@ def save_trips(conn: Conn, watch_id: int, trips: Sequence[Trip], now: datetime) 
                         watch_id, t.key, t.vacation.days, t.vacation.estimated, t.out.origin, t.out.dest, t.ret.origin,
                         t.ret.dest, t.out_date, t.ret_date, t.nights, t.pattern, t.total, t.limit, t.open_jaw,
                         t.self_transfer or t.separate_tickets, t.stops, [x.id for x in t.out.legs if x.id], [x.id for x in t.ret.legs if x.id],
-                        list(t.warnings), now, t.kind, t.band, _offer_json(t), *_deal_columns(t),
+                        list(t.warnings), now, t.kind, t.band, _offer_json(t), *_deal_columns(t), t.bridge,
                     )
                 )  # fmt: skip
 

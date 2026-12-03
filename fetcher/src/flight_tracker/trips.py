@@ -14,7 +14,7 @@ from .config import AppConfig
 from .deals import Deal, Engine, overnight
 from .geo import block_minutes, estimate_arrival, local_to_utc
 from .models import AirportInfo, OriginTimes, Pattern, Watch
-from .vacation import VacationCost, VacationRules, is_working_day, vacation_cost
+from .vacation import VacationCost, VacationRules, bridge, is_working_day, vacation_cost, weekday_holidays
 
 SELF_TRANSFER_WARNING = (
     "Self-transfer: separate tickets, no protection if a flight is delayed or cancelled. Bags must be collected and checked in again."
@@ -106,6 +106,7 @@ class Trip:
     minutes: int | None = None  # on the way, both directions
     overnight_layover: bool = False
     deal: Deal | None = None
+    bridge: str = ""  # holiday name(s) when the trip bridges a weekday holiday (vacation.bridge)
 
     @property
     def total(self) -> Decimal:
@@ -212,6 +213,9 @@ class EngineContext:
             overnight_layover=self.waits_overnight(trip.out) or self.waits_overnight(trip.ret),
         )  # fmt: skip
 
+    def with_bridge(self, trip: Trip) -> Trip:
+        return replace(trip, bridge=bridge(trip.out_date, trip.ret_date, trip.vacation.days, self.config.bridge_max_days))
+
     def best_minutes(self, legs: Iterable[Leg], homes: set[str]) -> dict[str, int]:
         """Shortest known way to each destination and back."""
         ways: dict[tuple[str, bool], int] = {}
@@ -251,7 +255,7 @@ def build_trips(watch: Watch, legs: Iterable[Leg], ctx: EngineContext) -> list[T
 
 
 def rate_trips(trips: list[Trip], ctx: EngineContext, engine: Engine) -> list[Trip]:
-    full = [ctx.with_travel(t) for t in trips]
+    full = [ctx.with_bridge(ctx.with_travel(t)) for t in trips]
     return [replace(t, deal=engine.rate(t)) for t in full]
 
 
@@ -287,9 +291,18 @@ def _tunisia(watch: Watch, legs: list[Leg], ctx: EngineContext) -> list[Trip]:
 # --- Explore -----------------------------------------------------------------------------------------
 
 
+def bridge_pattern(config: AppConfig) -> Pattern:
+    """Explore also looks for trips around weekday holidays that its day patterns would miss (Wednesday to Sunday
+    around Ascension Day). Only from the prices that are fetched anyway: it adds no requests."""
+    low, high = config.bridge_nights
+    return Pattern(name="Bridge", depart="any", nights_min=low, nights_max=high, max_vacation_days=config.bridge_max_days, bridge=True)
+
+
 def _explore(watch: Watch, legs: list[Leg], ctx: EngineContext) -> list[Trip]:
     origins = set(watch.origins)
     patterns = watch.enabled_patterns()
+    if ctx.config.bridge_search:
+        patterns = [*patterns, bridge_pattern(ctx.config)]
     allowed = set(watch.dests) if watch.dests else None
     connecting_ok = watch.max_stops > 0
 
@@ -359,7 +372,15 @@ def matches_pattern(pattern: Pattern, watch: Watch, out_date: date, ret_date: da
         return 1 <= nights <= 6  # e.g. Fri→Sun means the same weekend
     low = pattern.nights_min if pattern.nights_min is not None else watch.nights_min
     high = pattern.nights_max if pattern.nights_max is not None else watch.nights_max
-    return low <= nights <= high
+    return low <= nights <= high and (not pattern.bridge or bool(weekday_holidays(out_date, ret_date)))
+
+
+def vacation_ok(pattern: Pattern, watch: Watch, days: float) -> bool:
+    if pattern.bridge:
+        return 0 < days <= (pattern.max_vacation_days or 0)
+    if watch.max_vacation_days is not None and days > watch.max_vacation_days:
+        return False
+    return pattern.max_vacation_days is None or days <= pattern.max_vacation_days
 
 
 def departure_ok(pattern: Pattern, leg: Leg, ctx: EngineContext) -> bool:
@@ -404,9 +425,7 @@ def _pair(watch: Watch, patterns: list[Pattern], outs: list[Journey], rets: list
             if (out.self_transfer or ret.self_transfer or ret_date == out_date) and not _stay_ok(out, ret, ctx):
                 continue
             cost = ctx.cost(out, ret)
-            if watch.max_vacation_days is not None and cost.days > watch.max_vacation_days:
-                continue
-            pattern = next((p for p in fitting if p.max_vacation_days is None or cost.days <= p.max_vacation_days), None)
+            pattern = next((p for p in fitting if vacation_ok(p, watch, cost.days)), None)
             if pattern is None:
                 continue
             warnings: tuple[str, ...] = (SELF_TRANSFER_WARNING,) if out.self_transfer or ret.self_transfer else ()

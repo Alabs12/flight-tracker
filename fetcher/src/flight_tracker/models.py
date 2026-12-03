@@ -6,7 +6,7 @@ from datetime import date, time
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 Scope = Literal["tunisia", "explore", "hub"]
 Depart = Literal["after_work", "half_day", "any"]
@@ -81,6 +81,7 @@ class Pattern(BaseModel):
     nights_max: int | None = None
     max_vacation_days: float | None = None
     enabled: bool = True
+    bridge: bool = False  # only trips around a weekday holiday; its vacation limit replaces the watch's
 
 
 class Band(BaseModel):
@@ -219,3 +220,16 @@ class AirportInfo(BaseModel):
     lat: float
     lon: float
     tz: str
+    metro_city: str = ""  # the city an airport serves, when its own name is another (BGY: Milan)
+    metro: str = ""  # airports of one city are one place: BUD, both Bucharest airports, all of London. From the database
+
+    @model_validator(mode="after")
+    def _metro(self) -> AirportInfo:
+        if not self.metro:
+            self.metro = metro_key(self.country_code, self.metro_city or self.city or self.iata)
+        return self
+
+
+def metro_key(country_code: str, city: str) -> str:
+    """As the generated column airports.metro: lower(country_code || ':' || coalesce(metro_city, city))."""
+    return f"{country_code}:{city}".lower()

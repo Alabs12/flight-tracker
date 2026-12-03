@@ -1,8 +1,9 @@
 /** Geometry behind the map. Pure functions, no MapLibre: tested in src/test. */
 
 export type LonLat = [number, number];
-export type Place = { code: string; city: string; at: LonLat; price: number; under: boolean; n: number; /** % below usually */ pct?: number | null };
-export type Cluster = { id: string; at: LonLat; price: number; under: boolean; pct: number | null; places: Place[] };
+export type Place = { code: string; city: string; at: LonLat; price: number; under: boolean; n: number; /** % below usually */ pct?: number | null; visited?: boolean };
+/** `visited`: every place in it was visited already. */
+export type Cluster = { id: string; at: LonLat; price: number; under: boolean; pct: number | null; visited: boolean; places: Place[] };
 export type RoutePath = { points: LonLat[]; dashed: boolean; hubs: { code: string; at: LonLat }[] };
 export type Bounds = [LonLat, LonLat]; // south-west, north-east
 
@@ -29,9 +30,9 @@ export function clusterPlaces(places: Place[], zoom: number, selected: string | 
         ? out.find((c) => c.id !== selected && Math.abs(c.px[0] - px[0]) < width && Math.abs(c.px[1] - px[1]) < height)
         : undefined;
     if (near) near.places.push(p);
-    else out.push({ id: p.code, at: p.at, price: p.price, under: p.under, pct: p.pct ?? null, places: [p], px });
+    else out.push({ id: p.code, at: p.at, price: p.price, under: p.under, pct: p.pct ?? null, visited: false, places: [p], px });
   }
-  return out.map(({ id, at, price, under, pct, places: inside }) => ({ id, at, price, under, pct, places: inside }));
+  return out.map(({ id, at, price, under, pct, places: inside }) => ({ id, at, price, under, pct, visited: inside.every((p) => p.visited), places: inside }));
 }
 
 export function boundsOf(points: LonLat[]): Bounds | null {
