@@ -2,9 +2,9 @@ import { Chevron, Warning } from "@/components/icons";
 import { PageHead, Section, Stat } from "@/components/page-parts";
 import { PricesAsOf } from "@/components/refresh-button";
 import { requireUser } from "@/lib/auth";
-import { ago, asOf, count, sourceName, stamp } from "@/lib/format";
+import { ago, asOf, bytes, count, sourceName, stamp } from "@/lib/format";
 import { monthEstimate } from "@/lib/minutes";
-import { getAppSettings, getDbStats, getMonthRuns, getNeonEstimate, getRuns, getSourceHealth, getWorkers, type Run, type WorkerRow } from "@/lib/queries";
+import { getAppSettings, getDbStats, getEgress, getMonthRuns, getNeonEstimate, getRuns, getSourceHealth, getWorkers, type Run, type WorkerRow } from "@/lib/queries";
 import { settingNumber, settingOn } from "@/lib/settings";
 
 export const metadata = { title: "Health" };
@@ -24,15 +24,23 @@ export default async function HealthPage() {
   await requireUser();
   const settings = await getAppSettings();
   const cu = settingNumber(settings, "neon_compute_cu");
-  const [runs, month, health, stats, workers, neon] = await Promise.all([
-    getRuns(15), getMonthRuns(), getSourceHealth(), getDbStats(), getWorkers(),
-    getNeonEstimate(cu, settingNumber(settings, "neon_idle_minutes"), settingNumber(settings, "neon_other_hours_day")),
+  const limit = settingNumber(settings, "actions_minutes_limit");
+  const [runs, month, health, stats, workers, neon, egress] = await Promise.all([
+    getRuns(15), limit > 0 ? getMonthRuns() : [], getSourceHealth(), getDbStats(), getWorkers(),
+    getNeonEstimate(cu, settingNumber(settings, "neon_idle_minutes"), settingNumber(settings, "neon_other_hours_day")), getEgress(),
   ]);
+  const transferGb = settingNumber(settings, "neon_transfer_gb");
+  const transferPct = transferGb > 0 ? Math.round((100 * egress.used) / (transferGb * 1e9)) : 0;
+  const transferProjectedPct = transferGb > 0 ? Math.round((100 * egress.projected) / (transferGb * 1e9)) : 0;
+  const guard = settingOn(settings, "egress_guard");
+  const transferWarn =
+    guard && transferProjectedPct >= settingNumber(settings, "egress_skip_pct") ? "Fetch runs are skipped until the estimate falls"
+    : guard && transferProjectedPct >= settingNumber(settings, "egress_tunisia_pct") ? "Only Tunisia is fetched and reported until the estimate falls"
+    : undefined;
   const cuLimit = settingNumber(settings, "neon_cu_hours");
   const neonPct = cuLimit > 0 ? Math.round((100 * neon.projected) / cuLimit) : 0;
   const neonSkips = settingOn(settings, "neon_guard") && neonPct >= settingNumber(settings, "neon_skip_pct");
   const overhead = settingNumber(settings, "run_overhead_seconds");
-  const limit = settingNumber(settings, "actions_minutes_limit");
   const warn = settingNumber(settings, "actions_minutes_warn");
   const minutes = monthEstimate(month, overhead, new Date());
   const dbLimit = settingNumber(settings, "db_limit_mb");
@@ -54,7 +62,7 @@ export default async function HealthPage() {
       </div>
 
       <Section title="Limits">
-        <div className="grid gap-3 min-[900px]:grid-cols-3">
+        <div className="grid gap-3 min-[900px]:grid-cols-2 min-[1200px]:grid-cols-4">
           {limit > 0 ? (
             <Meter label="Actions minutes this month" value={`${count(minutes.used)} of ${count(limit)}`} note={`about ${count(minutes.projected)} projected`} warn={minutes.projected > warn ? `Projected above ${warn}: lower the budget in Settings` : undefined} />
           ) : (
@@ -66,6 +74,14 @@ export default async function HealthPage() {
               value={`${neon.used.toFixed(0)} CU-h`}
               note={`estimate, about ${neon.projected.toFixed(0)} projected of ${cuLimit} (${neonPct} %)`}
               warn={neonSkips ? "Fetch runs are skipped until the estimate falls" : neonPct >= settingNumber(settings, "neon_warn_pct") ? "Lower the fetch time per run or the worker's frequency" : undefined}
+            />
+          )}
+          {transferGb > 0 && (
+            <Meter
+              label="Neon transfer this month"
+              value={`${transferPct} % of ${transferGb} GB`}
+              note={`${bytes(egress.used)} read (app ${bytes(egress.app)}), about ${bytes(egress.projected)} projected (${transferProjectedPct} %)`}
+              warn={transferWarn}
             />
           )}
           <Meter label="Database" value={`${stats.mb.toFixed(0)} MB`} note={`${dbPct} % of ${dbLimit} MB`} warn={dbPct >= settingNumber(settings, "db_warn_pct") ? "Run the cleanup workflow" : undefined} />
@@ -113,7 +129,7 @@ export default async function HealthPage() {
                   <span className="min-w-0 flex-1">
                     <span className="block font-medium">{stamp(total.started_at)}</span>
                     <span className="block text-[0.8125rem] text-muted">
-                      {total.kind === "recompute" ? "recompute" : `${total.requests} requests, ${total.fares_changed} price changes`}, {total.alerts} messages, {length(seconds(total))}, {total.trigger === "worker" ? total.worker : total.trigger}
+                      {total.kind === "recompute" ? "recompute" : `${total.requests} requests, ${total.fares_changed} price changes`}, {total.alerts} messages, {bytes(total.egress_bytes)} read, {length(seconds(total))}, {total.trigger === "worker" ? total.worker : total.trigger}
                     </span>
                   </span>
                   <Status value={total.status} />

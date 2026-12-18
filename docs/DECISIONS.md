@@ -213,3 +213,75 @@ Choices made while building (2026-11-30) where PLAN.md left room. PLAN §2 is un
 75. **Holidays** come from the Python package `holidays` (DE, BW, English names), as in the vacation math since Phase 1. Checked for 2026 to
     2028 against kalenderpedia.de, schulferien.eu and ferienwiki.de on 2026-12-03 (`tests/test_bridges.py`). The app has its own copy for the
     calendars (`web/src/lib/holidays.ts`, a test keeps both equal): add 2029 there before the end of 2027.
+
+## Network transfer (2026-12-18)
+
+Neon's free plan suspended the project after 18 days: 5 GB a month of network transfer (what the database sends) was used up. Every run
+loaded every bookable fare to rebuild all trips, twice when Google detail pages ran, and every search page loaded its trips and fares with
+the protocol's framing around each of 27 columns. Behaviour stays the same; what travels does not.
+
+76. **Measured, not guessed.** Every result of a fetcher connection is counted per calling function from what arrived (values, plus 7 bytes
+    a row and 4 a field; TLS not counted): `egress.py`. A run prints its total and the largest readers ("database egress: 1.1 MB in 113
+    queries: db.load_legs 613.8 kB (10372 rows) ...") and stores it in `runs.egress_bytes` and `egress_daily` (reader `fetcher`). The app adds its own
+    estimate per request after the response (reader `web`, `web/src/lib/egress.ts`). Compare the month with Neon's own number after a week,
+    as for the compute estimate (38).
+    *What dominated* (production-sized test data: 38,000 fares, 15,000 trips in 4 watches): `load_legs` 4.9 MB a run (9.8 MB with Google
+    detail pages, which rebuilt every trip a second time), `load_offers` 1.4 MB, `deal_stats` 0.36 MB (0.7 with Google), `load_fetch_state`
+    0.32 MB, `load_airports` 0.18 MB (loaded twice). A search page: 1.3 to 3.4 MB, mostly trips and fares, 85 kB of every airport.
+77. **Trips are rebuilt where their inputs changed.** A rebuild first copies its inputs into temporary tables of its own session: the
+    bookable legs (one per flight, as before), return tickets and sweep prices. Nothing travels. Their hashes are compared on the server
+    with `trip_inputs`, the inputs of the last rebuild; only the routes that differ come back. That catches every change, whoever fetched it
+    (GitHub or the laptop): new and different prices, flight details, fares retired or merged, and fares that went stale or departed. The
+    routes give the destinations per watch; their legs, and nothing else, are loaded:
+    - a Tunisia watch is rebuilt whole when any of its routes changed (open-jaw pairs any of its airports);
+    - Explore with stops: a changed flight between home and a hub touches every place behind that hub, and the legs between home and a
+      hub come along only for hubs that fly to one of the places;
+    - usual prices are aggregated for those destinations only.
+    Then the trips of those destinations replace their old ones. A run that changed nothing builds nothing and judges no message (unless
+    one is due, 79): "no price changed: trips kept" on Health. **Everything** is rebuilt by the first run of each Berlin day, after a
+    watch, a setting or a departure time changed, and on `recompute`. A worker's retry (68) never rebuilds everything; with nothing built
+    yet it leaves the trips to a regular run.
+    *The one difference:* a trip whose destination did not change keeps its "usually" and deal score until the next full rebuild, at most
+    a day, where before every run rated all trips again. A test checks that a partial rebuild stores exactly what a full one stores when the
+    usual prices do not move.
+    Legs and sweep prices travel as one text field each (dates as days from today, times as HHMMSS): half the bytes, and without airline
+    and source, which the trip engine does not read.
+78. **The caps of a watch are applied in the database** (`trip_cache.shown`): the cheapest 6,000 trips, World's best 4,000 by score with
+    every destination at least once (67). A partial rebuild cannot see the other destinations' trips, so the rule runs over all stored
+    ones; trips beyond the cap stay hidden until others drop out. World's order is stored exactly (`rank_score`); a test compares it with
+    `world.prune`. Everything that reads trips reads only shown ones.
+79. **Messages are chosen from the stored trips.** The server sends only trips that could make a message, by the same rules and arithmetic
+    as `alerts.candidates`: Tunisia under its vacation limit and under "Alert below" or a possible mistake fare, others worth a message
+    (64), never what was reported before and is not clearly cheaper (the repeat rule). Their route and dates come from the trip key;
+    `alerts.choose` decides as before, and only the trip that is sent loads its flights for the message. Exact deal numbers are stored for
+    this (`deal_raw`). When a run found something to send, the next one looks again even if nothing changed, so that the second-best deal
+    still goes out an hour later, as before. Trips rebuilt before the Google detail pages are judged at the end of the same run.
+    The detail pages' targets (Google legs without times of the cheapest trips) come from the stored trips, after they were brought up to
+    date with the run's prices.
+80. **The app reads compact rows.** Trips and fares come as one text value per query (records, fields and list items split by ASCII
+    control characters) and are decoded on the server into exactly the objects the pages had before; a script compared old and new
+    queries over 15,000 trips, 9,500 fares and their histories. Nothing travels twice: a trip's airports and dates are in its key, a sweep
+    price's Kiwi link is built from the trip, and a booking link that follows its source's pattern (Ryanair, Wizz, Kiwi one-way, Tunisair,
+    Volotea) travels as "~" (the server compares the whole link first, so an unusual one is sent as it is). Only the airports a page names
+    are loaded. Health asks for the Actions minutes only when the repository has a limit. Per page (test data): Tunisia 1.7 → 0.8 MB,
+    Explore 1.3 → 0.5 MB, World 3.4 → 1.1 MB. The browser still gets every trip: filters, calendar and map work as before.
+81. **Transfer guard**, next to the compute guard (38): the month's bytes (`egress_daily`, both readers) plus the pace of the last 7 days
+    for the rest of the month, as "% of 5 GB" on Health. From **80 %** projected only Tunisia is fetched (its own tasks, no discovery),
+    rebuilt and reported; the other watches keep their trips and are rebuilt in full by the next normal run. From **95 %** fetch runs are
+    skipped. Tunisia is the last to go. One Telegram message when it starts and one when it ends; `recompute` by hand always runs.
+    Settings: "Included transfer per month", "Only Tunisia from %", "Skip runs at % of transfer", "Save transfer near the limit".
+
+**Estimate** (test data of production size, measured; the month at the current pace: 24 GitHub runs a day with Google, about 10 laptop
+runs and 6 retries):
+
+| | before | after |
+|---|---|---|
+| GitHub run with Google (40 to 120 routes changed) | 12.7 MB | 1.1 to 1.9 MB |
+| run without changes | 7.3 MB | 0.35 MB |
+| worker retry | 12.7 MB | 0.42 MB |
+| full rebuild | 6.9 MB, every run | 3.5 MB, once a day |
+| search page | 1.3 to 3.4 MB | 0.5 to 1.1 MB |
+
+Fetcher at this size: about 15 GB a month before, 1.3 to 2.1 GB after. Neon measured 5 GB in 18 days (about 8 GB a month), so the real data
+is about 0.55 of the test size: **about 8 GB a month before, 0.7 to 1.2 GB after for the fetcher, plus about 0.25 GB for the app at 10
+search pages a day (0.6 GB before)**. Under 2 GB at the current run frequency; the guard keeps it under 5 GB in any case.

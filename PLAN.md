@@ -167,6 +167,8 @@ Alerts are sent **instantly** at the end of each fetch run (no digest).
 **Pacing**
 - Run every hour at :17 (4× a day while the repo is private). GitHub cron can be delayed, which is fine. Job limit 12 min.
 - Actions minutes are unlimited on a public repo. The limit is now Neon: 100 CU-hours/month. Health shows the estimate, runs stop at 90%.
+- And Neon's 5 GB/month of network transfer (the project was suspended on 2026-12-18 after 18 days): measured per run and page, trips
+  rebuilt only where prices changed, Tunisia only from 80%, runs skipped from 95% (`docs/DECISIONS.md` 76 to 81).
 
 **Tiered freshness**
 - Next 60 days: every ~4.5 h.

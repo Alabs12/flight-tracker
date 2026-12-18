@@ -35,7 +35,8 @@ export default async function TripPage({ searchParams }: { searchParams: Promise
     );
   const trip = variants[0];
   const ids = [...trip.out_ids, ...trip.ret_ids];
-  const [fares, history, airports, alerts] = await Promise.all([getFares(ids), getHistory(ids), getAirports(), getAlertsFor(watchId, key)]);
+  const [fares, history, alerts] = await Promise.all([getFares(ids), getHistory(ids), getAlertsFor(watchId, key)]);
+  const airports = await getAirports([trip.origin, trip.dest_in, trip.dest_out, trip.return_to, ...Object.values(fares).flatMap((f) => [f.origin, ...f.via, f.dest])]);
   const name = (code: string) => (airports[code] ? `${airports[code].city} (${code})` : code);
   const now = new Date().getTime();
   const total = combine(ids.map((id) => history[id] ?? []));

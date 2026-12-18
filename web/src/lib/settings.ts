@@ -98,6 +98,10 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
       { key: "neon_warn_pct", label: "Warn at %", help: "", type: "number", fallback: 70, min: 10, max: 100 },
       { key: "neon_guard", label: "Skip runs near the limit", help: "Skips fetch runs while the estimate is above the next value.", type: "switch", fallback: true },
       { key: "neon_skip_pct", label: "Skip runs at %", help: "", type: "number", fallback: 90, min: 10, max: 100 },
+      { key: "neon_transfer_gb", label: "Included transfer per month (GB)", help: "What the database may send per month (Neon free plan: 5). 0 = no limit, no guard.", type: "number", fallback: 5, min: 0, max: 100000 },
+      { key: "egress_guard", label: "Save transfer near the limit", help: "Uses the projected transfer of the month, as the compute estimate does.", type: "switch", fallback: true },
+      { key: "egress_tunisia_pct", label: "Only Tunisia from %", help: "Above this only Tunisia is fetched, rebuilt and reported.", type: "number", fallback: 80, min: 10, max: 100 },
+      { key: "egress_skip_pct", label: "Skip runs at % of transfer", help: "", type: "number", fallback: 95, min: 10, max: 100 },
     ],
   },
   {

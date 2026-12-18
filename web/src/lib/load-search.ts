@@ -38,17 +38,19 @@ const offerFare = (id: number, l: OfferLeg): SearchFare => ({
 export async function loadSearch(mode: Watch["mode"], search: Search): Promise<SearchData | null> {
   const user = await requireUser();
   const wanted = parseFilters(search).watch;
-  const [watches, all, lastRun, visited] = await Promise.all([getWatches(user.id, mode), getAirports(), getLastRun(), getVisited(user.id)]);
+  const [watches, lastRun, visited] = await Promise.all([getWatches(user.id, mode), getLastRun(), getVisited(user.id)]);
   const watch = watches.find((w) => w.id === wanted) ?? watches[0];
   if (!watch) return null;
   const trips = (await getTrips(watch.id)).map((t) => (t.kind === "offer" ? { ...t, stops: -1 } : t)); // stops not known
   const stored = await getFares(trips.flatMap((t) => [...t.out_ids, ...t.ret_ids]));
-  const fares: Record<number, SearchFare> = {};
   const codes = new Set([...watch.origins, ...(watch.dests ?? [])]);
+  for (const f of Object.values(stored)) for (const code of [f.origin, ...f.via, f.dest]) codes.add(code);
+  for (const t of trips) for (const code of [t.origin, t.dest_in, t.dest_out, t.return_to]) codes.add(code);
+  const all = await getAirports(codes); // only those on the page
+  const fares: Record<number, SearchFare> = {};
   for (const f of Object.values(stored)) {
     const length = flightMinutes(f, all);
     fares[f.id] = { ...f, last_seen: new Date(f.last_seen).getTime(), minutes: length.minutes, minutes_estimated: length.estimated };
-    for (const code of [f.origin, ...f.via, f.dest]) codes.add(code);
   }
   let next = -1;
   for (const t of trips) {
@@ -62,7 +64,6 @@ export async function loadSearch(mode: Watch["mode"], search: Search): Promise<S
     t.out_ids = [out];
     t.ret_ids = [back];
   }
-  for (const t of trips) for (const code of [t.origin, t.dest_in, t.dest_out, t.return_to]) codes.add(code);
   return {
     mode,
     watch: {

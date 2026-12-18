@@ -20,6 +20,14 @@ export const euro = (value: number) => EURO.format(value);
 export const euroShort = (value: number) => EURO_0.format(value);
 export const count = (value: number) => COUNT.format(value);
 
+/** Bytes as the fetcher writes them (powers of 1000, as Neon counts its 5 GB): "640 kB", "1.2 MB", "3.40 GB". */
+export function bytes(value: number): string {
+  if (value < 1000) return `${Math.round(value)} B`;
+  if (value < 1e6) return `${(value / 1e3).toFixed(0)} kB`;
+  if (value < 1e9) return `${(value / 1e6).toFixed(1)} MB`;
+  return `${(value / 1e9).toFixed(2)} GB`;
+}
+
 export type Change = { text: string; tone: "good" | "bad" };
 
 /** "−12 € · −14 %". Cheaper is good. */

@@ -89,6 +89,9 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `neon_idle_minutes`, `neon_other_hours_day` | 5, 1 | Idle time after a run; hours a day for visits to the app |
 | `neon_warn_pct`, `neon_skip_pct` | 70, 90 | Warning on Health; fetch runs are skipped |
 | `neon_guard` | on | Off = never skip |
+| `neon_transfer_gb` | 5 | Network transfer included per month (what the database sends, GB of 10⁹ bytes); 0 = no limit and no guard |
+| `egress_tunisia_pct`, `egress_skip_pct` | 80, 95 | Projected transfer of the month: from the first only Tunisia is fetched, rebuilt and reported; from the second fetch runs are skipped |
+| `egress_guard` | on | Off = never save transfer |
 | `run_overhead_seconds` | 75 | Job setup time in the minutes estimate |
 
 Without a field in the app (insert into `app_settings` by SQL if ever needed): `tier1_hours` 4.5, `tier2_hours` 22, `tier3_hours` 70,
@@ -96,6 +99,11 @@ Without a field in the app (insert into `app_settings` by SQL if ever needed): `
 
 At the defaults Neon is awake about 14 minutes an hour: roughly 43 CU-hours a month at 0.25 CU, plus 8 for the app. The laptop adds little
 as long as its runs overlap the idle time.
+
+**Network transfer** (DECISIONS 76 to 81): a run reads about 1 to 2 MB (one full rebuild a day about 3.5 MB), a search page 0.5 to 1 MB:
+roughly 1 to 1.5 GB a month of Neon's 5. Health shows "Neon transfer this month" with the projection, and every run its own "MB read";
+`python -m flight_tracker run` prints which queries read what. Trips are rebuilt only for destinations whose prices changed; everything
+once a day (first run after midnight, Berlin), after a change of watches or settings, and with "Recompute results".
 
 ## People (app → Settings)
 
