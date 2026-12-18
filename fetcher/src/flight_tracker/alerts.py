@@ -1,17 +1,19 @@
 """Which single deal deserves this run's Telegram message. Pure functions.
 
-Fixed price limits on real prices, no "usually" (docs/DECISIONS.md 82). Categories, highest first:
-1. tunisia:  a trip of a Tunisia watch under its "Alert below" (and its airports' own limit) with fewer than
-             `tunisia_vacation_below` vacation days;
-2. priority: Jeddah, Medina (`priority_dests`) under `priority_alert_eur` with at most `priority_vacation_max` days;
-3. unusual:  Asia, Africa, Latin America, the Middle East or anything from `unusual_min_km` away, under
-             `unusual_eur_per_100km` per 100 km of distance (Istanbul 70 €, Jeddah 140 €: 3.9 and 3.5 €);
-4. europe:   everything else under `europe_alert_eur` with at most `europe_vacation_max` vacation days, or
-             `bridge_max_days` when the trip bridges a Baden-Württemberg holiday.
-A possible mistake fare costs at most `mistake_factor` of the cheapest price of every other date of that place
-(at least `mistake_min_dates` of them known): it passes any price limit, never the vacation limits, and goes first
-inside its own category. Visited places count only for categories 3 and 4. Similar trips (same destination,
-overlapping dates, about the same price) are one thing, and nothing is repeated until it is clearly cheaper.
+One formula on real prices, never "usually" (docs/DECISIONS.md 87). A trip is a deal when its price is at most
+
+    line(km) x weight x (1 - vacation_penalty_pct % x days beyond the free days)
+    line(km) = cheap_base_eur + cheap_eur_per_km x km        (km: great-circle from Basel, also for Frankfurt departures)
+
+The line goes through Ala's own examples: Jeddah 4,030 km 140 €, Istanbul 1,820 km 70 €, Europe 30 to 50 €; Tokyo for
+200 € is 35 % under it, Budapest for 200 € four times over. Weights: Tunisia 1.7 (about 100 € to Enfidha), Jeddah and
+Medina 1.3, everything else 1. Free vacation days: 1 per 1,000 km (at least 1; a bridge over a holiday 1 more), Tunisia
+3.5, Jeddah and Medina 7. Categories, highest first: tunisia, priority (Jeddah, Medina), unusual (Asia, Africa, Latin
+America, the Middle East or 2,500 km and more), europe. A possible mistake fare costs at most `mistake_factor` of the
+cheapest price of every other week of that place (at least `mistake_min_dates` dates known): it passes the price line,
+not the vacation days, and goes first inside its own category. Visited places count only for unusual and europe.
+Similar trips (same destination, overlapping dates, about the same price) are one thing, and nothing is repeated until
+it is clearly cheaper.
 """
 
 from __future__ import annotations
@@ -105,19 +107,34 @@ def kind_of(watch: Watch, trip: Trip, config: AppConfig, taste: Taste, tunisian:
     return "europe"
 
 
-def limit_of(kind: Kind, watch: Watch, trip: Trip, config: AppConfig, taste: Taste) -> tuple[Decimal | None, float | None]:
-    """(price limit, vacation days limit). A price limit of None: only a mistake fare can make a message."""
+def line(km: float, config: AppConfig) -> float:
+    """The price of a good deal at this distance (return, 1 adult)."""
+    return config.cheap_base_eur + config.cheap_eur_per_km * km
+
+
+def free_days(kind: Kind, km: float, trip: Trip, config: AppConfig) -> float:
+    """Vacation days a trip of this kind and distance may take before its price must be lower."""
     if kind == "tunisia":
-        # Frankfurt, Stuttgart, Zurich: their own lower list limit counts too (the way there costs)
-        return (min(watch.alert_below_eur, trip.limit) if watch.alert_below_eur is not None else None), None
+        return config.tunisia_free_days
     if kind == "priority":
-        return Decimal(str(config.priority_alert_eur)), config.priority_vacation_max
-    if kind == "unusual":
-        km = taste.km(trip.out.origin, trip.out.dest) or 0.0
-        per_km = Decimal(str(round(config.unusual_eur_per_100km * km / 100, 2)))
-        return max(Decimal(str(config.europe_alert_eur)), per_km), None
-    allowed = max(config.europe_vacation_max, config.bridge_max_days) if trip.bridge else config.europe_vacation_max
-    return Decimal(str(config.europe_alert_eur)), allowed
+        return config.priority_free_days
+    days = max(1.0, int(2 * km / config.km_per_free_day) / 2)  # half days
+    return days + (config.bridge_extra_days if trip.bridge else 0)
+
+
+def limit_of(kind: Kind, watch: Watch, trip: Trip, config: AppConfig, taste: Taste) -> Decimal | None:
+    """The highest price that is still a deal; None: too many vacation days for any price."""
+    km = taste.km(config.home_airport, trip.out.dest) or taste.km(trip.out.origin, trip.out.dest) or 0.0
+    weight = {"tunisia": config.tunisia_weight, "priority": config.priority_weight}.get(kind, 1.0)
+    extra = max(0.0, trip.vacation.days - free_days(kind, km, trip, config))
+    factor = 1 - config.vacation_penalty_pct / 100 * extra
+    if factor <= 0:
+        return None
+    limit = Decimal(str(round(line(km, config) * weight * factor, 2)))
+    if kind == "tunisia":
+        # Frankfurt, Stuttgart, Zurich: their own lower list limit counts too, and so does an optional cap on the watch
+        limit = min(limit, trip.limit, *((watch.alert_below_eur,) if watch.alert_below_eur is not None else ()))
+    return limit
 
 
 @dataclass(frozen=True)
@@ -131,11 +148,10 @@ class Entry:
 
 
 def candidates(watches: Sequence[tuple[Watch, list[Trip]]], config: AppConfig, taste: Taste) -> dict[Kind, list[Entry]]:
-    """Per category, best first: mistake fares, then the lowest share of the limit (a vacation day counts
-    `deal_penalties.vacation_day` euros, a bridge `bridge_boost` % less)."""
+    """Per category, best first: mistake fares, then the lowest share of its limit (vacation days are in the limit
+    already), a bridge counting `bridge_boost` % less."""
     out: dict[Kind, list[Entry]] = {k: [] for k in ORDER}
     tunisian = {d for w, _ in watches if w.mode == "tunisia" for d in (w.dests or [])}
-    day_cost = Decimal(str(config.deal_penalties.vacation_day))
     for watch, trips in watches:
         for t in trips:
             if t.kind == "offer":  # a sweep price: the flights are not known yet
@@ -143,14 +159,14 @@ def candidates(watches: Sequence[tuple[Watch, list[Trip]]], config: AppConfig, t
             kind = kind_of(watch, t, config, taste, tunisian)
             if kind is None:
                 continue
-            limit, max_days = limit_of(kind, watch, t, config, taste)
-            if (max_days is not None and t.vacation.days > max_days) or (kind == "tunisia" and t.vacation.days >= config.tunisia_vacation_below):
+            limit = limit_of(kind, watch, t, config, taste)
+            if limit is None:
                 continue
             mistake = is_mistake(t, config)
-            if not mistake and (limit is None or t.total > limit):
+            if not mistake and t.total > limit:
                 continue
             base = (t.other_low if mistake else limit) or t.total
-            share = float((t.total + day_cost * Decimal(str(t.vacation.days))) / base) - (config.bridge_boost / 100 if t.bridge else 0)
+            share = float(t.total / base) - (config.bridge_boost / 100 if t.bridge else 0)
             out[kind].append(Entry((not mistake, share, t.total, t.out_date, t.key, watch.id), kind, watch, t, limit, mistake))
     for entries in out.values():
         entries.sort(key=lambda e: e.order)

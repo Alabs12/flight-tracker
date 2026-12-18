@@ -34,8 +34,6 @@ WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'explore')
 
 INSERT INTO app_settings (key, value) VALUES ('default_watches_seeded', 'true') ON CONFLICT (key) DO NOTHING;
 
-UPDATE watches SET alert_below_eur = 100 WHERE mode = 'tunisia' AND alert_below_eur IS NULL
-  AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'world_watch_seeded');
 
 INSERT INTO watches (owner, name, mode, origins, dests, nights_min, nights_max, max_price_eur, max_stops, bands)
 SELECT 1, 'World', 'world', '{BSL,SXB,FKB}', NULL, 2, 14, 10000, 2,

@@ -94,8 +94,8 @@ describe("settings of what matters", () => {
     expect(parseSetting(def("tip_feeds"), "")).toEqual([]);
     expect(() => parseSetting(def("tip_feeds"), "secretflying")).toThrow();
   });
-  it("has the message limits with the fetcher's defaults", () => {
-    const keys = ["tunisia_vacation_below", "priority_alert_eur", "priority_vacation_max", "unusual_eur_per_100km", "europe_alert_eur", "europe_vacation_max", "mistake_factor", "bridge_max_days", "bridge_search"];
-    expect(keys.map((k) => def(k).fallback)).toEqual([4, 180, 7, 3.9, 50, 1, 0.5, 2, true]);
+  it("has the deal formula with the fetcher's defaults", () => {
+    const keys = ["cheap_base_eur", "cheap_eur_per_km", "tunisia_weight", "priority_weight", "tunisia_free_days", "priority_free_days", "km_per_free_day", "vacation_penalty_pct", "mistake_factor", "bridge_search"];
+    expect(keys.map((k) => def(k).fallback)).toEqual([20, 0.03, 1.7, 1.3, 3.5, 7, 1000, 15, 0.5, true]);
   });
 });

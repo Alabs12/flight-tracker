@@ -53,7 +53,7 @@ def one(conn, sql, *args):
 def test_migrations_are_idempotent_and_seed_defaults(conn):
     assert not [x for x in db.migrate(conn) if not x.startswith("seed/")]
     assert one(conn, "SELECT array_agg(mode ORDER BY id) FROM watches") == ["tunisia", "explore", "world", "world"]
-    assert one(conn, "SELECT alert_below_eur FROM watches WHERE mode = 'tunisia'") == 100
+    assert one(conn, "SELECT alert_below_eur FROM watches WHERE mode = 'tunisia'") is None  # no cap: the formula decides
     assert one(conn, "SELECT far_origins FROM watches WHERE mode = 'world' AND dests IS NULL") == ["FRA"]  # beyond Europe also from Frankfurt
     jeddah = conn.execute("SELECT origins, dests, bands FROM watches WHERE dests @> '{JED}'").fetchone()
     assert jeddah["origins"] == ["BSL", "SXB", "FKB", "FRA"] and jeddah["dests"] == ["JED", "MED"] and jeddah["bands"][0]["vac_max"] == 7
@@ -172,7 +172,7 @@ def test_tunisia_alert_and_no_repeats_across_runs(conn):
         runner(conn, now=now, telegram=telegram).run("recompute")
         return [m["text"] for m in telegram.messages]
 
-    store_tunisia(conn, 30, 30)  # 60 €, 2 vacation days: under 100 € and fewer than 4 days
+    store_tunisia(conn, 30, 30)  # 60 €, 2 vacation days: under 1.7 times the line (100 € to Enfidha)
     first = deals(NOW)
     assert len(first) == 1 and "🇹🇳 <b>TUNISIA</b>" in first[0] and "Total <b>60 €</b>" in first[0] and "usually" not in first[0]
     assert deals(NOW + timedelta(hours=1)) == []
@@ -407,6 +407,7 @@ def test_sweeps_are_spread_and_come_back_daily(conn):
 def test_a_lead_is_looked_up_reported_once_and_shown_with_its_flights(conn):
     world_only(conn)
     conn.execute("INSERT INTO app_settings (key, value) VALUES ('world_sweeps_per_run', '0'), ('world_details_per_run', '1')")
+    conn.execute("INSERT INTO app_settings (key, value) VALUES ('cheap_base_eur', '30')")  # Zagreb for 43 €: a deal on a line 10 € higher
     db.save_offers(conn, "kiwi:sweep:near:0:x", [zag_offer(43)], NOW)
     telegram = FakeTelegram()
     runner(conn, telegram=telegram, transport=KiwiWorld(), only=["kiwi"]).run()  # ranks the offer

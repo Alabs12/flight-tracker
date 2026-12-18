@@ -111,16 +111,20 @@ class AppConfig(BaseModel):
     deal_penalties: Penalties = Penalties()
     deal_full_fares: int = 15  # stored fares of country + month that replace the prior
     deal_full_days: int = 7  # or days of history of the exact route
-    # --- messages: fixed limits on real prices, highest category first (DECISIONS 82) ---
-    tunisia_vacation_below: float = 4  # 1. Tunisia: under its "Alert below" with fewer vacation days than this
-    priority_dests: list[str] = ["JED", "MED"]  # 2. places to go back to, visited or not
-    priority_alert_eur: float = 180
-    priority_vacation_max: float = 7
-    unusual_regions: list[str] = ["asia", "africa", "latin_america", "middle_east"]  # 3. ... or this far away:
-    unusual_min_km: float = 2500
-    unusual_eur_per_100km: float = 3.9  # return price per 100 km of distance: Istanbul 1,820 km 70 €, Jeddah 4,030 km 140 €
-    europe_alert_eur: float = 50  # 4. everything else, and the lowest limit of category 3
-    europe_vacation_max: float = 1
+    # --- messages: one formula on real prices (DECISIONS 87) ---
+    cheap_base_eur: float = 20  # a deal costs at most this ...
+    cheap_eur_per_km: float = 0.03  # ... plus this per km from home (Jeddah 4,030 km: 141 €, Istanbul 1,820 km: 75 €)
+    home_airport: str = "BSL"  # distances are measured from here, also for trips from Frankfurt
+    tunisia_weight: float = 1.7  # Tunisia may cost this many times the line (Enfidha about 100 €)
+    priority_dests: list[str] = ["JED", "MED"]  # places to go back to, visited or not ...
+    priority_weight: float = 1.3  # ... at this many times the line (Jeddah about 180 €)
+    tunisia_free_days: float = 3.5  # vacation days before the price must be lower
+    priority_free_days: float = 7
+    km_per_free_day: float = 1000  # elsewhere 1 free day per this many km, at least 1
+    bridge_extra_days: float = 1  # a bridge over a Baden-Württemberg holiday: one free day more
+    vacation_penalty_pct: float = 15  # each day beyond the free ones lowers the deal price by this
+    unusual_regions: list[str] = ["asia", "africa", "latin_america", "middle_east"]  # come before Europe, as does ...
+    unusual_min_km: float = 2500  # ... anything this far
     mistake_factor: float = Field(default=0.5, gt=0, le=1)  # at most this share of every other date's cheapest price ...
     mistake_min_dates: int = Field(default=8, ge=2)  # ... with that many other dates known: passes any price limit
     bridge_boost: float = 10  # a bridge over a holiday ranks as if this many % cheaper

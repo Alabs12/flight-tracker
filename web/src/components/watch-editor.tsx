@@ -146,7 +146,7 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
       </Group>
 
       <Group title="Price" note={world ? "Trips are judged by how far they are below the usual price." : "Own limits apply to trips touching that airport. Empty = the max price."}>
-        {tunisia && <Num label="Alert below, €" nullable none="no alert" value={w.alert_below_eur} onChange={(v) => set({ alert_below_eur: v })} hint="Return price; the vacation days limit is in Settings" />}
+        {tunisia && <Num label="Message cap, €" nullable none="formula only" value={w.alert_below_eur} onChange={(v) => set({ alert_below_eur: v })} hint="Optional: never a message above this. The deal price itself comes from the formula in Settings" />}
         {world ? (
           <Num label="Max price per trip, €" nullable value={w.max_price_eur >= 10_000 ? null : w.max_price_eur} onChange={(v) => set({ max_price_eur: v ?? 10_000 })} />
         ) : (

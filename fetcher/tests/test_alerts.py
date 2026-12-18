@@ -1,4 +1,4 @@
-"""One message per run, only under fixed limits on real prices: categories, limits, mistake fares, no repeats, text."""
+"""One message per run, only for a deal by the price formula: the line, categories, mistake fares, no repeats, text."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import httpx
 import pytest
 from helpers import explore, leg, tunisia, world
 
-from flight_tracker.alerts import Pick, Taste, choose, is_mistake, is_repeat
+from flight_tracker.alerts import Pick, Taste, choose, free_days, is_mistake, is_repeat, line
 from flight_tracker.config import AppConfig
 from flight_tracker.db import Sent
 from flight_tracker.models import AirportInfo
@@ -77,56 +77,72 @@ def picked(*watches, sent=(), visited=()) -> tuple[str, str, Decimal] | None:
     return (p.kind, p.trip.out.dest, p.trip.total) if p else None
 
 
+# --- the formula ------------------------------------------------------------------------------------------
+
+
+def test_the_deal_price_goes_through_alas_examples():
+    km = taste().km
+    assert round(line(km("BSL", "JED"), CFG)) == 141  # Jeddah for 140 € was a deal
+    assert round(line(km("BSL", "IST"), CFG)) == 75  # Istanbul for 70 €
+    assert 35 <= line(km("BSL", "PRG"), CFG) <= line(km("BSL", "BCN"), CFG) <= 50  # Europe 30 to 50 €
+    assert line(km("BSL", "BKK"), CFG) == pytest.approx(294, abs=1)  # Japan for 200 € would be far under it
+
+
+@pytest.mark.parametrize(("dest", "days"), [("BCN", 1), ("PRG", 1), ("IST", 1.5), ("CMN", 2), ("LPA", 2.5), ("JED", 4), ("JFK", 6), ("BKK", 9)])
+def test_far_trips_have_more_free_vacation_days(dest, days):
+    assert free_days("unusual", taste().km("BSL", dest), trip(1, dest), CFG) == days
+
+
 # --- categories, highest first -----------------------------------------------------------------------
 
 
 def test_tunisia_then_jeddah_then_far_away_then_europe():
-    tun, jed, far, eu = trip(95, "NBE"), trip(170, "JED", vac=5), trip(300, "BKK", vac=8), trip(45, "BCN")
+    tun, jed, far, eu = trip(95, "NBE"), trip(170, "JED", vac=5), trip(280, "BKK", vac=8), trip(40, "BCN")
     assert picked((tunisia(), [tun]), (world(), [jed, far]), (explore(), [eu])) == ("tunisia", "NBE", 95)
     assert picked((world(), [jed, far]), (explore(), [eu])) == ("priority", "JED", 170)
-    assert picked((world(), [far]), (explore(), [eu])) == ("unusual", "BKK", 300)
-    assert picked((explore(), [eu])) == ("europe", "BCN", 45)
+    assert picked((world(), [far]), (explore(), [eu])) == ("unusual", "BKK", 280)
+    assert picked((explore(), [eu])) == ("europe", "BCN", 40)
     assert picked((explore(), []), (world(), [])) is None
 
 
 def test_exactly_one_message_whatever_there_is():
-    p = choose([(tunisia(), [trip(90, "NBE")]), (world(), [trip(150, "JED"), trip(60, "IST")]), (explore(), [trip(40)])], [], CFG, taste())
+    p = choose([(tunisia(), [trip(90, "NBE")]), (world(), [trip(150, "JED"), trip(60, "IST")]), (explore(), [trip(30)])], [], CFG, taste())
     assert isinstance(p, Pick) and p.kind == "tunisia" and p.similar == []
 
 
-# --- 1 Tunisia: under 100 € with fewer than 4 vacation days -------------------------------------------
+# --- Tunisia: 1.7 times the line (about 100 € to Enfidha), 3.5 free vacation days ----------------------
 
 
-@pytest.mark.parametrize(("total", "vac", "ok"), [(100, 0, True), (100.01, 0, False), (99, 3.5, True), (60, 4, False), (40, 5, False)])
-def test_tunisia_under_its_alert_price_with_fewer_than_4_vacation_days(total, vac, ok):
-    assert (picked((tunisia(alert_below_eur=100), [trip(total, "NBE", vac=vac)])) is not None) is ok
+@pytest.mark.parametrize(("total", "vac", "ok"), [(99, 0, True), (102, 0, False), (99, 3.5, True), (90, 4, True), (95, 4, False), (50, 10, False)])
+def test_tunisia_is_judged_by_the_formula_with_its_own_weight(total, vac, ok):
+    assert (picked((tunisia(alert_below_eur=None), [trip(total, "NBE", vac=vac)])) is not None) is ok
 
 
-def test_tunisia_from_far_airports_keeps_their_own_lower_limit():
-    assert picked((tunisia(alert_below_eur=100), [trip(90, "TUN", origin="FRA", limit=80)])) is None
-    assert picked((tunisia(alert_below_eur=100), [trip(79, "TUN", origin="FRA", limit=80)])) == ("tunisia", "TUN", 79)
+def test_tunisia_from_far_airports_keeps_their_own_lower_limit_and_distances_count_from_basel():
+    assert picked((tunisia(alert_below_eur=None), [trip(90, "TUN", origin="FRA", limit=80)])) is None
+    assert picked((tunisia(alert_below_eur=None), [trip(79, "TUN", origin="FRA", limit=80)])) == ("tunisia", "TUN", 79)
 
 
-def test_tunisia_without_alert_price_sends_only_mistake_fares():
-    assert picked((tunisia(alert_below_eur=None), [trip(20, "NBE")])) is None
-    assert picked((tunisia(alert_below_eur=None), [trip(60, "NBE", low=130)])) == ("tunisia", "NBE", 60)
+def test_a_tunisia_watch_may_add_a_cap():
+    assert picked((tunisia(alert_below_eur=70), [trip(75, "NBE")])) is None
+    assert picked((tunisia(alert_below_eur=70), [trip(69, "NBE")])) == ("tunisia", "NBE", 69)
 
 
-def test_tunisia_prefers_fewer_vacation_days_at_a_similar_price():
-    long, short = trip(60, "NBE", vac=3.0), trip(75, "NBE", out="2027-03-05", back="2027-03-07")
-    assert picked((tunisia(alert_below_eur=100), [long, short])) == ("tunisia", "NBE", 75)  # 60 + 30 € of vacation days
+def test_fewer_vacation_days_win_through_the_formula():
+    long, short = trip(70, "NBE", vac=5.0), trip(75, "NBE", out="2027-03-05", back="2027-03-07")
+    assert picked((tunisia(alert_below_eur=None), [long, short])) == ("tunisia", "NBE", 75)  # 90 % of 78 € loses to 75 % of 100 €
 
 
 def test_tunisian_airports_are_left_to_the_tunisia_watch():
     assert picked((tunisia(), []), (world(), [trip(40, "NBE", low=300)]), (explore(), [trip(30, "TUN")])) is None
 
 
-# --- 2 Jeddah and Medina ---------------------------------------------------------------------------------
+# --- Jeddah and Medina: 1.3 times the line (about 180 €), 7 free vacation days -------------------------
 
 
-@pytest.mark.parametrize(("total", "vac", "ok"), [(180, 7, True), (180.01, 0, False), (120, 7.5, False), (140, 3, True)])
-def test_jeddah_and_medina_under_180_with_at_most_7_vacation_days(total, vac, ok):
-    assert (picked((world(), [trip(total, "MED", vac=vac)])) is not None) is ok
+@pytest.mark.parametrize(("total", "vac", "ok"), [(180, 7, True), (185, 0, False), (150, 8, True), (160, 8, False)])
+def test_jeddah_and_medina(total, vac, ok):
+    assert (picked((world(), [trip(total, "JED", vac=vac)])) is not None) is ok
 
 
 def test_jeddah_counts_even_when_visited_and_from_frankfurt():
@@ -138,53 +154,45 @@ def test_the_message_names_the_city():
     assert format_pick(p, {}, ATLAS).splitlines()[0] == "🇸🇦 <b>JEDDAH</b>"
 
 
-# --- 3 Far away: interesting regions or far, priced per km ---------------------------------------------
+# --- far away and Europe: the line itself ----------------------------------------------------------------
 
 
-def test_far_away_is_priced_per_100_km_of_distance():
-    # Istanbul is 1,820 km away: 3.9 € per 100 km makes 71 €; Bangkok 9,130 km: 356 €
+def test_far_away_follows_the_line():
     assert picked((world(), [trip(70, "IST")])) == ("unusual", "IST", 70)
-    assert picked((world(), [trip(72, "IST")])) is None
-    assert picked((world(), [trip(345, "BKK", vac=8)])) == ("unusual", "BKK", 345)
-    assert picked((world(), [trip(360, "BKK", vac=8)])) is None
+    assert picked((world(), [trip(76, "IST")])) is None
+    assert picked((world(), [trip(290, "BKK", vac=8)])) == ("unusual", "BKK", 290)
+    assert picked((world(), [trip(300, "BKK", vac=8)])) is None
+    assert picked((world(), [trip(245, "BKK", vac=10)])) == ("unusual", "BKK", 245)  # a day beyond the 9 free: 15 % less
+    assert picked((world(), [trip(255, "BKK", vac=10)])) is None
 
 
-def test_regions_and_distance_decide_what_is_far_away():
+def test_regions_and_distance_decide_the_order_not_the_price():
     assert region("TH") == "asia" and region("MA") == "africa" and region("TR") == "middle_east" and region("RO") == "eastern_europe"
-    assert picked((world(), [trip(70, "CMN")])) == ("unusual", "CMN", 70)  # Africa, 2,030 km: 79 €
-    assert picked((world(), [trip(100, "LPA")])) == ("unusual", "LPA", 100)  # Spain, but 2,950 km away: 115 €
-    assert picked((world(), [trip(60, "BUD")])) is None  # Eastern Europe is Europe: 50 €
+    assert picked((world(), [trip(75, "CMN")])) == ("unusual", "CMN", 75)
+    assert picked((world(), [trip(100, "LPA")])) == ("unusual", "LPA", 100)  # Spain, but 2,950 km away
+    assert picked((world(), [trip(60, "BUD")])) is None  # the line is 46 €
     flat = CFG.model_copy(update={"unusual_regions": []})
-    assert choose([(world(), [trip(70, "CMN")])], [], flat, taste()) is None  # 2,030 km is not far enough on its own
+    assert choose([(world(), [trip(75, "CMN")])], [], flat, taste()).kind == "europe"  # 2,030 km: same price, later in line
 
 
-def test_far_away_has_no_vacation_limit_of_its_own_but_a_floor_of_50():
-    assert picked((world(), [trip(300, "BKK", vac=10)])) == ("unusual", "BKK", 300)
-    near = trip(50, "IST", out="2027-03-05", back="2027-03-07")
-    assert picked((world(), [near])) == ("unusual", "IST", 50)
-
-
-# --- 4 Europe: under 50 € with at most 1 vacation day, 2 over a holiday --------------------------------
-
-
-@pytest.mark.parametrize(("total", "vac", "ok"), [(50, 1, True), (50.01, 0, False), (30, 1.5, False)])
-def test_europe_under_50_with_at_most_one_vacation_day(total, vac, ok):
+@pytest.mark.parametrize(("total", "vac", "ok"), [(36, 1, True), (38, 0, False), (30, 1.5, True), (30, 3, False)])
+def test_europe_follows_the_line_with_one_free_vacation_day(total, vac, ok):
     assert (picked((explore(), [trip(total, "PRG", vac=vac)])) is not None) is ok
 
 
-def test_a_bridge_over_a_holiday_may_take_two_vacation_days_and_ranks_better():
-    plain = trip(30, "PRG", vac=2.0)
-    bridge = replace(trip(45, "MAD", out="2027-05-05", back="2027-05-09", vac=2.0), bridge="Ascension Day")
-    assert picked((explore(), [plain])) is None
-    assert picked((explore(), [bridge])) == ("europe", "MAD", 45)
-    a, b = trip(40, "PRG"), replace(trip(42, "MAD", out="2027-05-05", back="2027-05-09"), bridge="Ascension Day")
-    assert picked((explore(), [a, b])) == ("europe", "MAD", 42)  # 0.84 - 0.10 beats 0.80
-    assert "Bridge: Ascension Day + 2 vacation days" in format_pick(Pick("europe", explore(), bridge, limit=Decimal(50)), {}, ATLAS)
+def test_a_bridge_over_a_holiday_has_one_free_day_more_and_ranks_better():
+    plain = trip(50, "MAD", vac=2.0)
+    bridge = replace(trip(50, "MAD", out="2027-05-05", back="2027-05-09", vac=2.0), bridge="Ascension Day")
+    assert picked((explore(), [plain])) is None  # 2 days: 15 % under 56 €
+    assert picked((explore(), [bridge])) == ("europe", "MAD", 50)
+    a, b = trip(30, "PRG"), replace(trip(48, "MAD", out="2027-05-05", back="2027-05-09"), bridge="Ascension Day")
+    assert picked((explore(), [a, b])) == ("europe", "MAD", 48)  # 86 % - 10 beats 81 %
+    assert "Bridge: Ascension Day + 2 vacation days" in format_pick(Pick("europe", explore(), bridge), {}, ATLAS)
 
 
-def test_the_cheapest_share_of_its_limit_wins_inside_a_category():
-    assert picked((world(), [trip(300, "BKK", vac=8), trip(60, "IST")])) == ("unusual", "IST", 60)  # 85 % of 71 € beats 107 % (80 € of days)
-    assert picked((world(), [trip(330, "BKK"), trip(67, "IST")])) == ("unusual", "BKK", 330)  # 93 % of 356 € beats 94 % of 71 €
+def test_the_lowest_share_of_its_deal_price_wins_inside_a_category():
+    assert picked((world(), [trip(280, "BKK", vac=8), trip(60, "IST")])) == ("unusual", "IST", 60)  # 80 % beats 95 %
+    assert picked((world(), [trip(250, "BKK"), trip(67, "IST")])) == ("unusual", "BKK", 250)  # 85 % beats 90 %
 
 
 # --- visited places -------------------------------------------------------------------------------------
@@ -201,7 +209,7 @@ def test_metro_areas_are_one_place():
 def test_visited_places_never_make_a_message_except_tunisia_and_priority_places():
     assert picked((explore(), [trip(40, "OTP"), trip(45, "BBU")])) == ("europe", "OTP", 40)
     assert picked((explore(), [trip(40, "OTP"), trip(45, "BBU")]), visited=["ro:bucharest"]) is None
-    assert picked((world(), [trip(300, "BKK"), trip(70, "IST")]), visited=["th:bangkok"]) == ("unusual", "IST", 70)
+    assert picked((world(), [trip(280, "BKK"), trip(70, "IST")]), visited=["th:bangkok"]) == ("unusual", "IST", 70)
     assert picked((tunisia(), [trip(70, "NBE")]), visited=["tn:enfidha"]) == ("tunisia", "NBE", 70)
 
 
@@ -214,14 +222,14 @@ def test_a_mistake_fare_is_half_the_cheapest_other_date_with_enough_dates_known(
     assert not is_mistake(trip(100), CFG)
 
 
-def test_a_mistake_fare_passes_any_price_limit_but_no_vacation_limit():
+def test_a_mistake_fare_passes_the_line_but_not_too_many_vacation_days():
     assert picked((explore(), [trip(150, "PRG", low=300)])) == ("europe", "PRG", 150)
-    assert picked((explore(), [trip(150, "PRG", low=300, vac=2)])) is None
+    assert picked((explore(), [trip(150, "PRG", low=300, vac=8)])) is None  # 7 days beyond the free one: no price is a deal
     assert picked((world(), [trip(500, "JFK", vac=6, low=1100)])) == ("unusual", "JFK", 500)
 
 
 def test_a_mistake_fare_goes_first_but_only_inside_its_category():
-    cheap, mistake = trip(40, "PRG"), trip(48, "MAD", out="2027-03-05", back="2027-03-07", low=200)
+    cheap, mistake = trip(30, "PRG"), trip(48, "MAD", out="2027-03-05", back="2027-03-07", low=200)
     assert picked((explore(), [cheap, mistake])) == ("europe", "MAD", 48)
     assert picked((tunisia(), [trip(95, "NBE")]), (world(), [trip(500, "JFK", low=1100)])) == ("tunisia", "NBE", 95)
 

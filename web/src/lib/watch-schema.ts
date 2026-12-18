@@ -59,7 +59,7 @@ export const watchSchema = z
     interesting_dests: z.array(iata).max(5, "At most 5: each one costs extra requests"),
     bands: z.array(bandSchema).max(6),
     far_origins: z.array(iata),
-    alert_below_eur: z.number().positive("Alert below must be above 0").max(10_000).nullable(),
+    alert_below_eur: z.number().positive("The message cap must be above 0").max(10_000).nullable(),
     alerts_enabled: z.boolean(),
     active: z.boolean(),
   })
@@ -115,7 +115,7 @@ export function newWatch(mode: WatchInput["mode"]): WatchInput {
     interesting_dests: [],
     bands: [],
     far_origins: [],
-    alert_below_eur: mode === "tunisia" ? 100 : null,
+    alert_below_eur: null,
     alerts_enabled: true,
     active: true,
   };

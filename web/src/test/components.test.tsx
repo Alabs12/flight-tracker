@@ -397,9 +397,9 @@ describe("world watch editor", () => {
     fireEvent.change(bands[2].querySelectorAll("input.input")[1], { target: { value: "10" } });
     expect(bands[2].querySelector(".row")!.textContent).toBe("Over 6000 km7 to 18 nights");
   });
-  it("gives Tunisia its own alert limit", () => {
+  it("gives Tunisia an optional message cap, empty by default", () => {
     render(<WatchEditor id={1} initial={newWatch("tunisia")} origins={origins} />);
-    expect((screen.getByLabelText(/Alert below/) as HTMLInputElement).value).toBe("100");
+    expect((screen.getByLabelText(/Message cap/) as HTMLInputElement).value).toBe("");
   });
 });
 

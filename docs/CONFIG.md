@@ -22,21 +22,25 @@ App changes take effect with the next run; "Recompute results" on a watch page a
 
 A new origin must first be added under Settings.
 
-**Tunisia: Alert below** (100 €): message when the return price is at most this (and at most the own limit of the airports involved,
-so Frankfurt, Stuttgart and Zurich stay at 80 €) and the trip needs fewer than 4 vacation days. Empty = only possible mistake fares.
+**Tunisia: Message cap** (empty): optional, never a message above this. The deal price itself comes from the formula below.
 
-**Messages** (DECISIONS 82): one per run at most, only for trips under a fixed limit on the real price, highest category first:
+**Messages** (DECISIONS 87): one per run at most, only for a deal by one formula on the real price:
 
-| | Category | Message when | Vacation days |
-|---|---|---|---|
-| 1 | Tunisia | under "Alert below" (100 €) | fewer than 4 |
-| 2 | Jeddah, Medina | under 180 € (visited or not) | at most 7 |
-| 3 | Far away: Asia, Africa, Latin America, Middle East, or 2,500 km and more | under 3.9 € per 100 km (Istanbul 71 €, Jeddah 157 €, Tokyo 370 €), at least 50 € | no limit of its own |
-| 4 | Europe, everything else | under 50 € | at most 1; 2 for a bridge over a BW holiday |
+    deal price = (20 € + 0.03 € per km from Basel) x weight x (1 - 15 % per vacation day beyond the free ones)
 
-A **possible mistake fare** costs at most half the cheapest stored price of the same place on dates more than a week away (8 such dates
-known at least): it passes any price limit, not the vacation limits, and goes first inside its own category. Visited places count for 3
-and 4 only. The same trip comes again only 10 € cheaper; similar dates of a place within 10 € are one message.
+| | Category, in this order | Weight | Free vacation days | Examples of the deal price |
+|---|---|---|---|---|
+| 1 | Tunisia | 1.7 | 3.5 | Enfidha 100 €, Tunis 96 € |
+| 2 | Jeddah, Medina (visited or not) | 1.3 | 7 | Jeddah 183 €, Medina 175 € |
+| 3 | Far away: Asia, Africa, Latin America, Middle East, or 2,500 km and more | 1 | 1 per 1,000 km | Istanbul 75 €, Cairo 105 €, Doha 157 €, Tokyo 309 € |
+| 4 | Europe | 1 | 1 (2 for a bridge over a BW holiday) | Prague 37 €, Barcelona 45 €, Budapest 46 € |
+
+The line goes through Ala's own examples: Jeddah 140 € and Istanbul 70 € were deals, Europe is 30 to 50 €, Tokyo for 200 € is far
+under it, Budapest for 200 € four times over. Distances count from Basel also for trips from Frankfurt (the way there is not free);
+Frankfurt, Stuttgart and Zurich keep their own lower Tunisia limit (80 €). A **possible mistake fare** costs at most half the cheapest stored
+price of the same place on dates more than a week away (8 such dates known at least): a message even above the line, not with too many
+vacation days, and first inside its category. Visited places count for 3 and 4 only. The same trip comes again only 10 € cheaper;
+similar dates of a place within 10 € are one message.
 
 **Visited places** (Settings → Visited places, `/settings/visited`, every person their own): a world map of every city we know. Click a city to
 switch it, a country to mark all of it (asks first); or search by city, country or airport code. Airports of one city count as one place.
@@ -65,12 +69,14 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `half_day_return_arrival` | 10:00 | Landing on a working day by then costs 0.5 day |
 | `night_arrival_cutoff` | 03:00 | Landing before then counts as the evening before |
 | `alert_redrop_eur`, `alert_group_eur` | 10, 10 | Repeat only when this much cheaper; similar = within this |
-| `tunisia_vacation_below` | 4 | 1 Tunisia: fewer vacation days than this |
-| `priority_dests`, `priority_alert_eur`, `priority_vacation_max` | JED MED, 180, 7 | 2 Priority places: under this price, at most these vacation days, visited or not |
-| `unusual_regions`, `unusual_min_km`, `unusual_eur_per_100km` | asia africa latin_america middle_east, 2,500, 3.9 | 3 Far away: these regions or this far; return price per 100 km of distance |
-| `europe_alert_eur`, `europe_vacation_max` | 50, 1 | 4 Europe: under this price, at most these vacation days. Also the lowest limit of 3 |
-| `mistake_factor`, `mistake_min_dates` | 0.5, 8 | Possible mistake fare: at most this share of the cheapest other week, with that many other dates known |
-| `bridge_boost`, `bridge_max_days` | 10, 2 | A bridge (0.5 to 2 vacation days over a holiday) ranks as if this many % cheaper; Europe messages allow this many vacation days for it |
+| `cheap_base_eur`, `cheap_eur_per_km` | 20, 0.03 | The deal price at a distance: base + € per km from `home_airport` (BSL, code only) |
+| `tunisia_weight`, `priority_weight` | 1.7, 1.3 | Tunisia and the priority places may cost this many times the line |
+| `priority_dests` | JED MED | Priority places, second in line, visited or not |
+| `tunisia_free_days`, `priority_free_days`, `km_per_free_day` | 3.5, 7, 1,000 | Free vacation days; elsewhere 1 per this many km, at least 1 |
+| `bridge_extra_days`, `vacation_penalty_pct` | 1, 15 | A bridge has a free day more; each day beyond lowers the deal price by this % |
+| `unusual_regions`, `unusual_min_km` | asia africa latin_america middle_east, 2,500 | Third in line, before Europe: these regions or this far |
+| `mistake_factor`, `mistake_min_dates` | 0.5, 8 | Possible mistake fare: at most this share of the cheapest other week, with that many other dates known; passes the line |
+| `bridge_boost`, `bridge_max_days` | 10, 2 | A bridge (0.5 to 2 vacation days over a holiday) ranks as if this many % cheaper |
 | `bridge_search` | on | Explore's "Bridge" pattern and World's sweeps around holidays (about 20 a day) |
 | `deal_pct`, `mistake_pct` | 40, 60 | % below usual for the labels and sorting in the app (not for messages) |
 | `deal_penalties` | vacation_day 10, slow_hour 8, slow_factor 1.6, overnight_layover 20, self_transfer 25, night_departure 15 | € added before comparing |

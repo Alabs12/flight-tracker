@@ -292,7 +292,7 @@ Ala on the messages of 16 to 18 December (17 in two days, three of them the same
 225 €, Hamburg 240 €, so ordinary prices were "40 % below usual". It is an estimate from distance and medians, and prices change with the
 season and drop once a flight goes on sale. What Ala wants are real prices: Jeddah for 140 €, Istanbul for 70 €, Europe for 30 to 60 €.
 
-82. **Messages use fixed limits on the real price, never "usually"** (replaces 72 and 73). Highest category first, one message per run:
+82. **Messages use fixed limits on the real price, never "usually"** (replaces 72 and 73; the limits are replaced by the formula of 87). Highest category first, one message per run:
     1. *Tunisia*: under the watch's "Alert below" (now **100 €**, and the own limit of the airports, so FRA/STR/ZRH stay at 80 €) with
        **fewer than 4** vacation days. No euros per vacation day any more.
     2. *Priority places* (`priority_dests`: **Jeddah, Medina**): under **180 €** with at most **7** vacation days, visited or not.
@@ -326,4 +326,21 @@ season and drop once a flight goes on sale. What Ala wants are real prices: Jedd
     "von Wien", nor airline names, "Singapore Airlines") are stored in `tips`. Those 2,500 km or more from Basel join the places World's
     weekly sweeps ask for by name, the 20 newest of the last 14 days: Kiwi then looks from BSL, SXB, FKB and FRA, and only a real price
     under the limits of 82 makes a message. A tip alone never sends anything, and a failing site is noted, never a failed run.
+
+## One price formula (2026-12-18)
+
+87. **Messages use one formula, not fixed limits** (replaces the limits of 82; its order of categories, 83 to 86 stay). Ala's prices
+    were examples of a curve, not limits. A trip is a deal when its real price is at most
+
+        (cheap_base_eur 20 € + cheap_eur_per_km 0.03 € x km from Basel) x weight x (1 - 15 % x vacation days beyond the free ones)
+
+    The line goes through Ala's examples: Jeddah 4,030 km 140 € (line 141 €), Istanbul 1,820 km 70 € (75 €), Europe 30 to 50 €
+    (Prague 37 €, Barcelona 45 €); Tokyo for 200 € is 35 % under its line of 309 €, Budapest for 200 € more than four times over. Weights:
+    Tunisia 1.7 (Enfidha about 100 €), Jeddah and Medina 1.3 (Jeddah about 180 €), everything else 1. Free vacation days: Tunisia 3.5,
+    Jeddah and Medina 7, elsewhere one per 1,000 km in half days, at least 1 (Istanbul 1.5, Cairo 2.5, Jeddah 4, Tokyo 9.5), a bridge one
+    more. Each day beyond costs 15 % of the deal price, so a cheap trip with a day too many still counts and nothing is cut off
+    sharply. Distances count from Basel also for departures from Frankfurt: the way there is not free. The categories now only decide
+    the order (Tunisia, Jeddah and Medina, far away, Europe); inside one, the trip with the lowest share of its deal price goes first,
+    a bridge counting 10 % less. A Tunisia watch's "Alert below" becomes an optional cap ("Message cap"); migration 010 clears the 100 €
+    that 008 had set. Checked against the 17 messages of 16 to 18 December: only Doha (155 €, line 157 €) would have come.
 
