@@ -77,9 +77,16 @@ def offer_legs(offer: Offer, ctx: EngineContext) -> tuple[Leg, Leg]:
 
 
 def build_world(
-    watch: Watch, legs: Sequence[Leg], bundles: Iterable[tuple[Leg, Leg]], offers: Iterable[Offer], ctx: EngineContext, engine: Engine
+    watch: Watch,
+    legs: Sequence[Leg],
+    bundles: Iterable[tuple[Leg, Leg]],
+    offers: Iterable[Offer],
+    ctx: EngineContext,
+    engine: Engine,
+    *,
+    cap: bool = True,
 ) -> list[Trip]:
-    """Rated trips of a World watch, best deal first."""
+    """Rated trips of a World watch, best deal first. Without `cap` the limit of MAX_TRIPS is left to the database (db.save_trips)."""
     geo = Geography(watch, ctx)
     trips = [
         *_from_pairs(watch, ((a, b, "bundle") for a, b in bundles), geo, ctx),
@@ -92,7 +99,7 @@ def build_world(
         assert place is not None
         full = ctx.with_bridge(ctx.with_travel(trip))
         rated.append(replace(full, band=place.band.name, deal=engine.rate(full, place.band.penalise)))
-    return prune(rated, ctx.config.bridge_boost)
+    return prune(rated, ctx.config.bridge_boost, cap=cap)
 
 
 def _fits(watch: Watch, band: Band, out: Journey, ret: Journey, ctx: EngineContext, kind: str) -> Trip | None:
@@ -164,7 +171,7 @@ def _from_legs(watch: Watch, legs: Sequence[Leg], geo: Geography, ctx: EngineCon
     return found
 
 
-def prune(trips: list[Trip], bridge_boost: float = 0) -> list[Trip]:
+def prune(trips: list[Trip], bridge_boost: float = 0, *, cap: bool = True) -> list[Trip]:
     """One trip per airports and dates, then the best few per destination, band and month (a bridge counts as
     `bridge_boost` points better, so the trip around a holiday is not crowded out by plain weekends)."""
     best: dict[str, Trip] = {}
@@ -182,7 +189,7 @@ def prune(trips: list[Trip], bridge_boost: float = 0) -> list[Trip]:
         per_month[k] += 1
         if per_month[k] <= PER_MONTH:
             kept.append(trip)
-    if len(kept) <= MAX_TRIPS:
+    if not cap or len(kept) <= MAX_TRIPS:
         return kept
     # Too many: every destination keeps its best one, the rest is filled by score.
     seen: set[str] = set()

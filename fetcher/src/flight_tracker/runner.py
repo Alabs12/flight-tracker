@@ -18,12 +18,13 @@ from . import db
 from .alerts import Pick, Taste, choose
 from .config import AppConfig, Env
 from .deals import Engine
+from .egress import Meter, human
 from .fx import Fx, fetch_ecb
 from .geo import distance_km
 from .http import BudgetExceeded, NotServed, SourceError
 from .models import AirportInfo, Watch
+from .planner import P_TUNISIA, P_TUNISIA_CANDIDATE, P_TUNISIA_CHEAP, PlanInput, Task, build_tasks, due_tasks, out_hours
 from .planner import Needs as PlanNeeds
-from .planner import PlanInput, Task, due_tasks, out_hours
 from .sources import FETCH_ORDER, build_sources
 from .sources.base import Source
 from .sources.google_flights import GoogleFlightsSource
@@ -34,7 +35,7 @@ from .sources.volotea import VoloteaSource
 from .sources.wizz import WizzSource
 from .telegram import Telegram, TelegramError, format_pick, pick_buttons
 from .trips import EngineContext, Trip, build_trips, rate_trips
-from .world import BUNDLE_SLACK, build_world
+from .world import BUNDLE_SLACK, MAX_TRIPS, build_world
 
 log = logging.getLogger(__name__)
 BERLIN = ZoneInfo("Europe/Berlin")
@@ -43,6 +44,7 @@ LEASE_BATCH = 5
 RESULTS_LOCK_S = 180
 LEADS = 40
 TICKETS_PER_LEAD = 3
+TUNISIA_TASKS = frozenset({P_TUNISIA, P_TUNISIA_CHEAP, P_TUNISIA_CANDIDATE})  # all that is fetched near the transfer limit
 
 
 @dataclass
@@ -74,6 +76,8 @@ class RunResult:
     notes: list[str] = field(default_factory=list)
     busy: list[str] = field(default_factory=list)  # sources another run was using
     throttled: list[str] = field(default_factory=list)  # sources whose circuit opened on Throttled
+    egress: Meter = field(default_factory=Meter)  # what the database sent back during the run
+    rebuilt: str = ""  # "all", "partial" or "" (nothing changed)
 
 
 def time_slots(shares: dict[str, float], budget: float, minimum: float) -> dict[str, float]:
@@ -105,7 +109,9 @@ class Runner:
         interval_min: int | None = None,
         announce: Sequence[str] | None = None,
         should_stop: Callable[[], bool] = lambda: False,
+        retry: bool = False,
     ) -> None:
+        self._meter_start = db.meter_of(conn).copy()
         self.conn = conn
         self.env = env
         self._fixed_now = now
@@ -127,6 +133,12 @@ class Runner:
         # What Health shows for this worker: a retry of one source must not look like a worker with one source.
         self.announced = self.names if announce is None else [n for n in FETCH_ORDER if n in announce and n not in self.config.disabled_sources]
         self._plan: PlanInput | None = None
+        self.retry = retry  # a worker retry between regular runs: never rebuilds everything
+        self.kind = "fetch"
+        self.level = "all"  # "tunisia" near the transfer limit (only Tunisia is fetched and rebuilt)
+        self._airports_stale = False  # a sweep or a discovery added airports
+        self._from_store = False
+        self._rebuilt_trips = False  # by any results step of this run
 
     @property
     def now(self) -> datetime:
@@ -143,18 +155,24 @@ class Runner:
     # --- whole run -------------------------------------------------------------------------------
 
     def run(self, kind: str = "fetch") -> RunResult:
+        self.kind = kind
         total_id = db.start_run(self.conn, self.group, kind, self.env.trigger, "total", self.now, self.env.worker)
         self._heartbeat()
         requests = errors = 0
         try:
-            if kind == "fetch" and self._neon_says_stop():
-                db.finish_run(self.conn, total_id, "skipped", self.elapsed(), notes="; ".join(self.result.notes)[:400])
+            if kind == "fetch" and (self._neon_says_stop() or self._egress_says_stop()):
+                self._close_run(total_id, "skipped", notes="; ".join(self.result.notes)[:400])
                 self._heartbeat("skipped")
                 return self.result
             if kind == "fetch":
                 sources = build_sources(self.config, self.airports, self._fx(), transport=self.transport, sleep=self.sleep)
                 try:
                     self._fetch_all(sources)
+                    # Before the detail pages: their targets come from trips rated with today's medians.
+                    db.refresh_routes_from_fares(self.conn, self.now)
+                    db.snapshot_medians(self.conn, self.now)
+                    db.drop_past_offers(self.conn, self.now)
+                    db.snapshot_offers(self.conn, self.now)
                     if "google" in self.result.stats:
                         self._enrich(sources["google"])
                 finally:
@@ -172,25 +190,11 @@ class Runner:
                         )  # fmt: skip
                     for source in sources.values():
                         source.close()
-                db.refresh_routes_from_fares(self.conn, self.now)
-                db.snapshot_medians(self.conn, self.now)
-                db.drop_past_offers(self.conn, self.now)
-                db.snapshot_offers(self.conn, self.now)
                 self._health()
-            # Two runs may end together: the second waits, then sees the alerts of the first as sent.
-            if db.wait_lock(self.conn, "results", RESULTS_LOCK_S):
-                try:
-                    self._alert(self._compute_trips())
-                finally:
-                    with suppress(psycopg.OperationalError):
-                        db.unlock(self.conn, "results")
-            else:
-                self.result.notes.append("trips are being rebuilt by another run")
+            self._results()
         except Exception as exc:
             with suppress(psycopg.Error):
-                db.finish_run(
-                    self.conn, total_id, "failed", self.elapsed(), requests=requests, errors=errors + 1, notes=f"{type(exc).__name__}: {exc}"[:400]
-                )  # fmt: skip
+                self._close_run(total_id, "failed", requests=requests, errors=errors + 1, notes=f"{type(exc).__name__}: {exc}"[:400])
                 self._heartbeat("failed")
             raise
         every = self.result.stats.values()
@@ -198,13 +202,21 @@ class Runner:
             status = "failed"
         else:
             status = "partial" if any(s.failed for s in every) else "ok"
-        db.finish_run(
-            self.conn, total_id, status, self.elapsed(), requests=requests, errors=errors,
+        self._close_run(
+            total_id, status, requests=requests, errors=errors,
             tasks_done=sum(s.done for s in every), tasks_due=sum(s.due for s in every), fares_seen=sum(s.seen for s in every),
             fares_changed=sum(s.changed for s in every), alerts=self.result.alerts_sent, notes="; ".join(self.result.notes)[:400],
         )  # fmt: skip
         self._heartbeat(status)
         return self.result
+
+    def _close_run(self, run_id: int, status: str, **fields: object) -> None:
+        """Finishes the run's row with what the database sent back, and adds that to the month (egress.py)."""
+        used = db.meter_of(self.conn).since(self._meter_start)
+        self.result.egress = used
+        db.finish_run(self.conn, run_id, status, self.elapsed(), egress_bytes=used.total, **fields)
+        db.add_egress(self.conn, self.now, used.total, used.queries)
+        log.info("database egress: %s", used.summary())
 
     def _heartbeat(self, status: str | None = None) -> None:
         kind = self.env.worker if self.env.worker in ("github", "local") else "worker"
@@ -232,6 +244,34 @@ class Runner:
             log.warning(self.result.notes[-1])
         return over
 
+    def _egress_says_stop(self) -> bool:
+        """Neon's free plan suspends the database when its network transfer is used up. Near the limit only Tunisia is
+        fetched, rebuilt and reported; just below it runs are skipped."""
+        c = self.config
+        if c.neon_transfer_gb <= 0:
+            return False
+        used, projected = db.egress_estimate(self.conn, self.now)
+        pct = 100 * projected / (c.neon_transfer_gb * 1e9)
+        if c.egress_guard and pct >= c.egress_skip_pct:
+            self.level = "stop"
+        elif c.egress_guard and pct >= c.egress_tunisia_pct:
+            self.level = "tunisia"
+        where = f"projected {human(projected)} of {c.neon_transfer_gb:g} GB"
+        event = db.update_source_health(self.conn, "egress", self.level == "all", where, self.now, 1)
+        if event:
+            text = (
+                f"📶 Neon transfer: about {human(projected)} of {c.neon_transfer_gb:g} GB this month at the current pace ({human(used)} used). "
+                f"Above {c.egress_tunisia_pct} % only Tunisia is fetched, above {c.egress_skip_pct} % runs are skipped, until the estimate falls."
+                if event == "down"
+                else "🟢 Neon transfer estimate is fine again, everything is fetched."
+            )
+            if self._notify_owner(text):
+                db.set_health_alerted(self.conn, "egress", event == "down")
+        if self.level != "all":
+            self.result.notes.append(f"{'skipped' if self.level == 'stop' else 'Tunisia only'}: transfer estimate {pct:.0f} % ({where})")
+            log.warning(self.result.notes[-1])
+        return self.level == "stop"
+
     def _fx(self) -> Fx:
         rates, updated = db.load_fx(self.conn)
         if updated is None or self.now - updated > timedelta(hours=20):
@@ -251,9 +291,20 @@ class Runner:
             self._plan = PlanInput(
                 today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
                 origin_times=db.load_origin_times(self.conn), core_origins=core, cheapest=direct, connecting=connecting,
-                state=db.load_fetch_state(self.conn), leads=db.load_leads(self.conn, self.now, LEADS, self.config.bridge_boost), world_dests=db.load_world_dests(self.conn),
+                leads=db.load_leads(self.conn, self.now, LEADS, self.config.bridge_boost), world_dests=db.load_world_dests(self.conn),
             )  # fmt: skip
+            # Only the state of tasks that exist now: old keys stay in the table, but never travel.
+            self._plan.state = db.load_fetch_state(self.conn, [t.key for t in build_tasks(self._plan)])
         return self._plan
+
+    def _due(self, source: str, discover: bool) -> list[Task]:
+        """Near the transfer limit only Tunisia's tasks, and no discovery."""
+        if discover and self.level != "all":
+            return []
+        return [
+            t for t in due_tasks(self.plan_input())
+            if t.source == source and (t.kind == "discover") == discover and (self.level == "all" or t.priority in TUNISIA_TASKS)
+        ]  # fmt: skip
 
     @contextmanager
     def _exclusive(self, name: str) -> Iterator[bool]:
@@ -313,14 +364,13 @@ class Runner:
             )
 
     def _discover(self, source: Source, stats: SourceStats, deadline: float) -> None:
-        tasks = [t for t in due_tasks(self.plan_input()) if t.source == source.name and t.kind == "discover"]
+        tasks = self._due(source.name, discover=True)
         if tasks:
             self._work(source, tasks, stats, deadline)
             self.plan_input(fresh=True)
 
     def _fetch_source(self, source: Source, stats: SourceStats, deadline: float) -> None:
-        tasks = [t for t in due_tasks(self.plan_input()) if t.source == source.name and t.kind != "discover"]
-        self._work(source, tasks, stats, deadline)
+        self._work(source, self._due(source.name, discover=False), stats, deadline)
 
     def _work(self, source: Source, tasks: list[Task], stats: SourceStats, deadline: float) -> None:
         stats.due += len(tasks)
@@ -394,6 +444,7 @@ class Runner:
         if task.kind == "discover":
             found = source.discover_routes(a["origin"])
             db.save_discovery(self.conn, source.name, a["origin"], found.routes, found.stations, self.now)
+            self._airports_stale |= bool(found.stations)
             return 0, 0
 
         if task.kind == "kiwi_sweep":
@@ -401,6 +452,7 @@ class Runner:
             sweep = source.sweep(task.key, a["origins"], a["dests"], a["date_from"], a["date_to"], a["nights"], a["max_stops"])
             for code in db.add_stations(self.conn, sweep.stations):
                 log.info("new airport %s", code)
+                self._airports_stale = True
             offers = [o for o in sweep.offers if o.origin in a["origins"] and o.ret_date > o.dep_date]
             return db.save_offers(self.conn, task.key, offers, self.now)
 
@@ -500,9 +552,12 @@ class Runner:
         """Fetches times and flight numbers for the Google legs of the cheapest trips."""
         if self.config.google_detail_pages <= 0 or self.should_stop():
             return
+        targets = self._detail_targets()
+        if not targets:
+            return
         with self._exclusive("google") as free:
             if free:
-                self._pages(source, self._detail_targets(), self.config.google_detail_pages, self.config.run_budget_seconds)
+                self._pages(source, targets, self.config.google_detail_pages, self.config.run_budget_seconds)
 
     def _fallback(self, source: Source, stats: SourceStats, deadline: float) -> None:
         """Tunisia routes whose calendar failed in this run are refreshed from result pages instead."""
@@ -546,15 +601,12 @@ class Runner:
         stats.seconds += self.clock() - began
 
     def _detail_targets(self) -> list[tuple[str, str, date]]:
-        """Google legs without details, in order of the cheapest affordable trip using them."""
-        targets: dict[tuple[str, str, date], None] = {}
-        for trip in sorted((t for _, ts in self._engine(("tunisia", "explore")) for t in ts if t.total <= t.limit), key=lambda t: t.total):
-            for leg in (*trip.out.legs, *trip.ret.legs):
-                if leg.source == "google" and leg.dep_time is None:
-                    targets.setdefault((leg.origin, leg.dest, leg.dep_date))
-            if len(targets) >= self.config.google_detail_pages:
-                break
-        return list(targets)
+        """Google legs without details, in order of the cheapest affordable trip using them. The stored trips are brought
+        up to date with this run's prices first; the query runs on the server."""
+        if not self._results(alert=False):
+            return []
+        modes = ("tunisia", "explore") if self.level == "all" else ("tunisia",)
+        return db.detail_targets(self.conn, self.today, self.config.google_detail_pages, modes)
 
     def _fallback_targets(self, needs: PlanNeeds, failed: list[Task], *, everything: bool) -> list[tuple[str, str, date]]:
         """Least recently seen known Tunisia dates, so prices keep moving while the calendar is refused.
@@ -585,46 +637,143 @@ class Runner:
         known = [(r["origin"], r["dest"], r["dep_date"]) for r in rows]
         return [t for t in [*cold, *known] if everything or t[:2] in broken]
 
-    # --- trips -----------------------------------------------------------------------------------
+    # --- trips (docs/DECISIONS.md 77 and 78) ----------------------------------------------------------
 
     def _context(self) -> EngineContext:
-        self.airports = db.load_airports(self.conn)  # sweeps may have added some
+        if self._airports_stale:
+            self.airports = db.load_airports(self.conn)  # a sweep or discovery added some
+            self._airports_stale = False
         return EngineContext(self.config, db.load_origin_times(self.conn), self.airports, self.today)
 
-    def _engine(self, modes: Sequence[str] = ("tunisia", "explore", "world")) -> list[tuple[Watch, list[Trip]]]:
+    def _results(self, alert: bool = True) -> bool:
+        """Trips, then the message. Two runs may end together: the second waits, then sees the alerts of the first as sent.
+        False: another run kept the lock too long."""
+        if not db.wait_lock(self.conn, "results", RESULTS_LOCK_S):
+            self.result.notes.append("trips are being rebuilt by another run")
+            return False
+        try:
+            # Trips rebuilt before the detail pages count as well: their message is judged at the end of the run.
+            self._rebuilt_trips |= self._rebuild()
+            if alert and (self._rebuilt_trips or db.rebuild_state(self.conn).pending):
+                self._alert(self._stored_trips())
+        finally:
+            with suppress(psycopg.OperationalError):
+                db.unlock(self.conn, "results")
+        return True
+
+    def _rebuild(self) -> bool:
+        """Rebuilds the trips of the destinations whose legs, return tickets or sweep prices changed since the last rebuild,
+        whoever fetched them. Everything once a Berlin day, after watches or settings changed, and on `recompute`; never
+        in a worker's retry. False: nothing changed."""
         db.merge_fares(self.conn, self.now)
+        state = db.rebuild_state(self.conn)
+        inputs = db.inputs_hash(self.conn)
+        db.stage_inputs(self.conn, self.config, self.now)
+        changed = db.changed_routes(self.conn)
+        if state.full_at is None and self.retry:
+            return False  # nothing built yet: left to a regular run
+        tunisia_only = self.level != "all"
+        # "~": the transfer guard left watches out; the next normal run rebuilds them in full.
+        left_out = state.inputs.endswith("~")
+        full = (
+            state.full_at is None or self.kind == "recompute"
+            or (not self.retry and (state.inputs.removesuffix("~") != inputs or state.full_at.astimezone(BERLIN).date() < self.today
+                                    or (left_out and not tunisia_only)))
+        )  # fmt: skip
+        if not full and not changed:
+            if "no price changed: trips kept" not in self.result.notes:  # once, also with two results steps
+                self.result.notes.append("no price changed: trips kept")
+                log.info(self.result.notes[-1])
+            return False
+        watches = [w for w in db.load_watches(self.conn) if not tunisia_only or w.mode == "tunisia"]
+        if full and tunisia_only:  # everything of Tunisia, nothing else
+            places: dict[int, set[str]] | None = {w.id: set(w.dests or []) for w in watches}
+        else:
+            places = None if full else self._places(watches, changed)
+        rebuilt = self._build(watches, places)
+        self.conn.execute("DELETE FROM trip_cache WHERE watch_id NOT IN (SELECT id FROM watches WHERE active)")
+        db.commit_inputs(self.conn)
+        complete = full and not tunisia_only
+        db.save_rebuild_state(
+            self.conn, full_at=self.now if full else None, inputs=inputs + ("~" if tunisia_only or (left_out and not complete) else "")
+        )
+        self.result.rebuilt = "all" if complete else "partial"
+        return rebuilt
+
+    def _places(self, watches: Sequence[Watch], changed: set[tuple[str, str]]) -> dict[int, set[str]]:
+        """Per watch, the destinations whose trips the changed routes touch. A Tunisia watch is rebuilt whole (open-jaw
+        pairs any of its airports); a changed flight to or from a hub touches every place behind it."""
+        hubs = set(self.config.hubs)
+        out: dict[int, set[str]] = {}
+        for w in watches:
+            homes = {*w.origins, *w.far_origins}
+            places: set[str] = set()
+            for o, d in changed:
+                if (o in homes) != (d in homes):
+                    places.add(d if o in homes else o)
+                elif o not in homes:
+                    places |= {o, d}  # e.g. hub to destination
+            if w.mode == "tunisia":
+                dests = set(w.dests or [])
+                places = dests if places & dests else set()
+            elif w.mode == "explore" and w.max_stops > 0 and hubs:
+                via = {x for o, d in changed for x in (o, d) if x in hubs and {o, d} & homes}
+                if via:
+                    places |= via | db.hub_neighbours(self.conn, via, homes)
+            out[w.id] = places
+        return out
+
+    def _build(self, watches: Sequence[Watch], places: dict[int, set[str]] | None) -> bool:
+        """Builds, rates and stores the trips of `places` (None: everything). False if no watch had anything to rebuild."""
+        todo = [w for w in watches if places is None or places[w.id]]
+        if not todo:
+            return False
+        scope = None
+        if places is not None:
+            links = {o for w in todo if w.mode == "explore" and w.max_stops > 0 for o in w.origins} if self.config.hubs else set()
+            scope = db.Scope(
+                frozenset().union(*(places[w.id] for w in todo)), frozenset(links), frozenset(self.config.hubs) if links else frozenset()
+            )
         ctx = self._context()
-        legs = db.load_legs(self.conn, self.config, self.now)
-        watches = [w for w in db.load_watches(self.conn) if w.mode in modes]
-        world = any(w.mode == "world" for w in watches)
-        bundles = db.load_bundles(self.conn, self.config, self.now) if world else []
-        offers = db.load_offers(self.conn, self.now) if world else []
-        homes = sorted({o for w in watches for o in (*w.origins, *w.far_origins)})
+        legs = db.load_legs(self.conn, self.config, self.now, scope, staged=True, details=False)
+        world = any(w.mode == "world" for w in todo)
+        bundles = db.load_bundles(self.conn, self.config, self.now, scope, staged=True, details=False) if world else []
+        offers = db.load_offers(self.conn, self.now, scope, staged=True) if world else []
+        homes = sorted({o for w in todo for o in (*w.origins, *w.far_origins)})
         all_legs = [*legs, *(x for pair in bundles for x in pair)]
         pairs = {(x.origin, x.dest) for x in all_legs} | {(o.origin, o.dest) for o in offers}
         distances = {}
         for a, b in pairs:
             if a in self.airports and b in self.airports:
                 distances[a, b] = distances[b, a] = distance_km(self.airports[a], self.airports[b])
+        stats = db.deal_stats(self.conn, homes, self.config.deal_prior, self.now, None if scope is None else scope.places)
         engine = Engine(
-            prior=self.config.deal_prior, penalties=self.config.deal_penalties, stats=db.deal_stats(self.conn, homes, self.config.deal_prior, self.now),
+            prior=self.config.deal_prior, penalties=self.config.deal_penalties, stats=stats,
             countries={i: a.country_code for i, a in self.airports.items()}, distances=distances, best_minutes=ctx.best_minutes(all_legs, set(homes)),
             full_fares=self.config.deal_full_fares, full_days=self.config.deal_full_days,
             deal_pct=self.config.deal_pct, mistake_pct=self.config.mistake_pct,
         )  # fmt: skip
-        return [
-            (w, build_world(w, legs, bundles, offers, ctx, engine) if w.mode == "world" else rate_trips(build_trips(w, legs, ctx), ctx, engine))
-            for w in watches
-        ]
+        for w in todo:
+            mine = None if places is None else places[w.id]
+            if w.mode == "world":
+                trips = build_world(w, legs, bundles, offers, ctx, engine, cap=False)
+            else:
+                trips = rate_trips(build_trips(w, legs, ctx, cap=False), ctx, engine)
+            if mine is not None:
+                trips = [t for t in trips if t.out.dest in mine]
+            limit = MAX_TRIPS if w.mode == "world" else self.config.max_cached_trips
+            db.save_trips(self.conn, w, trips, self.now, mine, limit=limit, bridge_boost=self.config.bridge_boost)
+        shown = db.shown_counts(self.conn)
+        for w in todo:
+            self.result.trips[w.id] = shown.get(w.id, 0)
+            log.info("watch %s: %d trips%s", w.id, self.result.trips[w.id], "" if places is None else f" ({len(places[w.id])} places rebuilt)")
+        return True
 
-    def _compute_trips(self) -> list[tuple[Watch, list[Trip]]]:
-        out = self._engine()
-        for watch, trips in out:
-            db.save_trips(self.conn, watch.id, trips, self.now)
-            self.result.trips[watch.id] = len(trips)
-            log.info("watch %s: %d trips, cheapest %s", watch.id, len(trips), min((t.total for t in trips), default="-"))
-        self.conn.execute("DELETE FROM trip_cache WHERE watch_id NOT IN (SELECT id FROM watches WHERE active)")
-        return out
+    def _stored_trips(self) -> list[tuple[Watch, list[Trip]]]:
+        """The stored trips that could make a message, per watch (near the transfer limit: Tunisia's only)."""
+        self._from_store = True
+        found = db.alert_trips(self.conn, self.config, self.today)
+        return [(w, found.get(w.id, [])) for w in db.load_watches(self.conn) if self.level == "all" or w.mode == "tunisia"]
 
     # --- alerts: exactly one message per person and run ------------------------------------------------
 
@@ -639,6 +788,7 @@ class Runner:
         }
         found = {owner: pick for owner, pick in picks.items() if pick is not None}
         self.result.alerts_new = len(found)
+        db.save_rebuild_state(self.conn, pending=bool(found))  # there may be more: look again next run, changed or not
         if not found:
             return
         if self.telegram is None:
@@ -656,6 +806,12 @@ class Runner:
     def _send(self, chat: str, pick: Pick) -> None:
         """Only a delivered message is remembered, with every similar trip it stands for."""
         assert self.telegram is not None
+        if self._from_store:  # chosen from stored trips: the message needs the real legs
+            real = db.full_trip(self.conn, pick.watch.id, pick.trip)
+            if real is None:
+                self.result.notes.append(f"message skipped: the legs of {pick.trip.key} are gone")
+                return
+            pick.trip = real
         fares = db.fares_by_id(self.conn, (x.id for x in (*pick.trip.out.legs, *pick.trip.ret.legs)))
         try:
             self.telegram.send(chat, format_pick(pick, fares, self.airports), pick_buttons(pick, fares, self.env.web_url))

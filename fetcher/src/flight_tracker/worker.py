@@ -147,7 +147,7 @@ class Worker:
         if not go or self.stop.is_set():
             return
         log.info("retry %s: running now", ", ".join(go))
-        result = self.run_once(go)
+        result = self.run_once(go, retry=True)
         # Taken by another run in the meantime: counts as a busy attempt, so the entry stays. Anything else is settled.
         for name in go:
             if result is None or name not in result.busy:
@@ -169,18 +169,20 @@ class Worker:
             return set()
         return free
 
-    def run_once(self, sources: Sequence[str] | None = None) -> RunResult | None:
-        """Never raises: the next run gets a fresh connection. None = failed."""
+    def run_once(self, sources: Sequence[str] | None = None, *, retry: bool = False) -> RunResult | None:
+        """Never raises: the next run gets a fresh connection. None = failed. A retry rebuilds only the trips its
+        own prices changed (docs/DECISIONS.md 77)."""
         try:
             with db.connect(self.env.database_url) as conn:
                 runner = Runner(
                     conn, self.env, only=sources or self.config.sources, announce=self.config.sources, interval_min=self.config.interval_min,
-                    should_stop=self.stop.is_set, **self.runner_options,
+                    should_stop=self.stop.is_set, retry=retry, **self.runner_options,
                 )  # fmt: skip
                 result = runner.run("fetch")
             for name, s in result.stats.items():
                 log.info("%s: %s, tasks %d/%d, fares %d (%d changed) %s", name, s.status, s.done, s.due, s.seen, s.changed, s.last_error)
             log.info("%d messages sent %s", result.alerts_sent, "; ".join(result.notes))
+            log.info("database egress: %s", result.egress.summary())
             return result
         except db.DatabaseUnavailable as exc:
             log.warning("%s", exc)

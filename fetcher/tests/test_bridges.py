@@ -125,6 +125,7 @@ def test_a_bridge_is_not_crowded_out_of_the_world_list_by_plain_weekends():
 def test_the_bridge_is_stored_with_the_trip(conn, ctx):
     db.upsert_fares(conn, [fare("BSL-BUD", "2027-05-05", 30, "@1830"), fare("BUD-BSL", "2027-05-09", 30, "@1800")], NOW)
     legs = db.load_legs(conn, AppConfig(), NOW)
-    trips = [ctx.with_bridge(t) for t in build_trips(explore(patterns=[FRI_SUN]), legs, ctx)]
-    db.save_trips(conn, 2, trips, NOW)
+    watch = explore(patterns=[FRI_SUN])
+    trips = [ctx.with_bridge(t) for t in build_trips(watch, legs, ctx)]
+    db.save_trips(conn, watch, trips, NOW)
     assert conn.execute("SELECT pattern, bridge FROM trip_cache WHERE watch_id = 2").fetchall() == [{"pattern": "Bridge", "bridge": "Ascension Day"}]

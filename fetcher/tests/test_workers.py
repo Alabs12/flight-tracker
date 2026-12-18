@@ -445,9 +445,11 @@ class Script(Worker):
         self.answers, self.locked = list(results), locked
         self.ran: list[tuple[float, tuple[str, ...]]] = []  # (minute, sources)
         self.probed: list[tuple[float, str]] = []
+        self.retried: list[bool] = []  # per run: was it a retry
 
-    def run_once(self, sources=None):
+    def run_once(self, sources=None, *, retry=False):
         self.ran.append((self.clock() / 60, tuple(sources or ("all",))))
+        self.retried.append(retry)
         return self.answers.pop(0) if self.answers else RunResult()
 
     def _free(self, names):
@@ -461,6 +463,7 @@ def test_busy_source_is_tried_every_5_minutes_until_free_then_run_alone(caplog):
     w.loop()
     assert w.probed == [(5, "kiwi"), (10, "kiwi"), (15, "kiwi")]
     assert w.ran == [(0, ("all",)), (15, ("kiwi",)), (90, ("all",))]  # the regular schedule does not move
+    assert w.retried == [False, True, False]  # a retry never rebuilds all trips
     lines = [r.message for r in caplog.records if r.message.startswith("retry")]
     assert lines == [f"retry kiwi: busy, attempt {n} of 6 in 5 min" for n in (1, 2, 3)] + ["retry kiwi: running now"]
 

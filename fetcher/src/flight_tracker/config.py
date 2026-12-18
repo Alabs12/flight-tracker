@@ -148,6 +148,10 @@ class AppConfig(BaseModel):
     neon_warn_pct: int = 70
     neon_skip_pct: int = 90
     neon_guard: bool = True  # skip runs above neon_skip_pct
+    neon_transfer_gb: float = 5  # network transfer included per month (GB of 10^9 bytes); 0 = no limit, no guard
+    egress_tunisia_pct: int = Field(default=80, ge=10, le=100)  # projected above this: only Tunisia is fetched, rebuilt and reported
+    egress_skip_pct: int = Field(default=95, ge=10, le=100)  # ... above this: fetch runs are skipped
+    egress_guard: bool = True
 
     @classmethod
     def from_rows(cls, rows: dict[str, Any]) -> AppConfig:

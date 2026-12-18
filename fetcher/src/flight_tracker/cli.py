@@ -126,6 +126,7 @@ def _run(args: argparse.Namespace, env: Env) -> int:
     for name, s in result.stats.items():
         print(f"{name:8} {s.status:8} tasks {s.done}/{s.due}  failed {s.failed}  fares {s.seen} ({s.changed} changed)  {redact(s.last_error)}")
     print(f"trips per watch: {result.trips}  alerts: {result.alerts_new} new, {result.alerts_sent} messages sent")
+    print(f"database egress: {result.egress.summary(10)}")
     for note in result.notes:
         print("note:", redact(note))
     if isinstance(transport, ReplayTransport):

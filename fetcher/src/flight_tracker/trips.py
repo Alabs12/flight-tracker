@@ -248,10 +248,10 @@ def in_watch_window(watch: Watch, out_date: date, today: date) -> bool:
     return not ((watch.date_from and out_date < watch.date_from) or (watch.date_to and out_date > watch.date_to))
 
 
-def build_trips(watch: Watch, legs: Iterable[Leg], ctx: EngineContext) -> list[Trip]:
+def build_trips(watch: Watch, legs: Iterable[Leg], ctx: EngineContext, *, cap: bool = True) -> list[Trip]:
     """All trips worth keeping for this watch, cheapest first."""
     trips = _tunisia(watch, list(legs), ctx) if watch.mode == "tunisia" else _explore(watch, list(legs), ctx)
-    return _prune(watch, trips, ctx)
+    return _prune(watch, trips, ctx, cap)
 
 
 def rate_trips(trips: list[Trip], ctx: EngineContext, engine: Engine) -> list[Trip]:
@@ -485,7 +485,7 @@ def _via_hub_ret(watch, rets, by_dest, ctx, dest_ok) -> list[Journey]:
 # --- pruning -----------------------------------------------------------------------------------------
 
 
-def _prune(watch: Watch, trips: list[Trip], ctx: EngineContext) -> list[Trip]:
+def _prune(watch: Watch, trips: list[Trip], ctx: EngineContext, cap: bool = True) -> list[Trip]:
     """One trip per (dates + airports, vacation cost); then everything affordable, plus the cheapest
     few per departure date so that the calendar heatmap has no holes."""
     best: dict[tuple[str, float], Trip] = {}
@@ -516,4 +516,4 @@ def _prune(watch: Watch, trips: list[Trip], ctx: EngineContext) -> list[Trip]:
         per_date[trip.out_date] += 1
         if trip.total <= ceiling or per_date[trip.out_date] <= ctx.config.trips_per_out_date:
             result.append(trip)
-    return result[: ctx.config.max_cached_trips]
+    return result[: ctx.config.max_cached_trips] if cap else result  # without: db.save_trips applies it
