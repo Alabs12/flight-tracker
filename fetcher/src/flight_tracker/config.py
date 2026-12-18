@@ -13,7 +13,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .deals import Penalties, Prior
-from .regions import DEFAULT_BOOST
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -106,20 +105,26 @@ class AppConfig(BaseModel):
     # --- alerts ---
     alert_redrop_eur: Decimal = Decimal("10")  # same or similar trip again only when this much cheaper
     alert_group_eur: Decimal = Decimal("10")  # same destination, overlapping dates, within this: one thing
-    deal_pct: float = 40  # % below "usually"
+    deal_pct: float = 40  # % below "usually": the deal label in the app (messages use the fixed limits below)
     mistake_pct: float = 60
-    deal_min_saving_eur: float = 25  # no message for saving less than this
-    deal_min_score: float = 20  # ... nor when the penalties eat the deal (score in %)
     deal_prior: Prior = Prior()
     deal_penalties: Penalties = Penalties()
     deal_full_fares: int = 15  # stored fares of country + month that replace the prior
     deal_full_days: int = 7  # or days of history of the exact route
-    # --- what Ala cares about (DECISIONS 71 to 74) ---
-    tunisia_vacation_below: float = 3  # Tunisia messages only for trips with fewer vacation days
-    short_vacation_below: float = 1  # "short trip" messages (Explore watches): fewer vacation days than this
-    region_boost: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_BOOST))  # points of deal score per region
-    bridge_boost: float = 10  # points of deal score; Tunisia, ranked by price: euros
-    bridge_max_days: float = 2  # a bridge costs 0.5 to this many vacation days
+    # --- messages: fixed limits on real prices, highest category first (DECISIONS 82) ---
+    tunisia_vacation_below: float = 4  # 1. Tunisia: under its "Alert below" with fewer vacation days than this
+    priority_dests: list[str] = ["JED", "MED"]  # 2. places to go back to, visited or not
+    priority_alert_eur: float = 180
+    priority_vacation_max: float = 7
+    unusual_regions: list[str] = ["asia", "africa", "latin_america", "middle_east"]  # 3. ... or this far away:
+    unusual_min_km: float = 2500
+    unusual_eur_per_100km: float = 3.9  # return price per 100 km of distance: Istanbul 1,820 km 70 €, Jeddah 4,030 km 140 €
+    europe_alert_eur: float = 50  # 4. everything else, and the lowest limit of category 3
+    europe_vacation_max: float = 1
+    mistake_factor: float = Field(default=0.5, gt=0, le=1)  # at most this share of every other date's cheapest price ...
+    mistake_min_dates: int = Field(default=8, ge=2)  # ... with that many other dates known: passes any price limit
+    bridge_boost: float = 10  # a bridge over a holiday ranks as if this many % cheaper
+    bridge_max_days: float = 2  # a bridge costs 0.5 to this many vacation days; Europe messages allow that many
     bridge_nights: tuple[int, int] = (2, 5)  # Explore's extra search around holidays
     bridge_search: bool = True  # Explore pattern and World sweeps around holidays
 
@@ -166,7 +171,7 @@ class AppConfig(BaseModel):
             good[key] = value
         # Dict settings are merged, so overriding one source keeps the others.
         base = cls()
-        for key in ("source_shares", "max_requests", "pacing_seconds", "region_boost"):
+        for key in ("source_shares", "max_requests", "pacing_seconds"):
             if key in good:
                 good[key] = {**getattr(base, key), **good[key]}
         return cls(**good)

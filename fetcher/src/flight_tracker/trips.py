@@ -107,6 +107,9 @@ class Trip:
     overnight_layover: bool = False
     deal: Deal | None = None
     bridge: str = ""  # holiday name(s) when the trip bridges a weekday holiday (vacation.bridge)
+    # Alerts only (db.alert_trips): the cheapest stored price of the same place more than a week away, and on how many dates
+    other_low: Decimal | None = None
+    other_dates: int = 0
 
     @property
     def total(self) -> Decimal:

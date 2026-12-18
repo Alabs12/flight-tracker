@@ -1,13 +1,17 @@
 """Which single deal deserves this run's Telegram message. Pure functions.
 
-Categories, highest first (docs/DECISIONS.md 72):
-1. tunisia: a trip of a Tunisia watch with fewer than 3 vacation days whose price plus the vacation days is at most
-   its "Alert below" (or a possible mistake fare);
-2. world:   a deal of a World watch to a place not visited yet, ranked by deal score plus the region's boost;
-3. short:   a deal of an Explore watch costing less than 1 vacation day, to a place not visited yet.
-Inside a category possible mistake fares come first, and a bridge over a holiday counts as better by `bridge_boost`.
-A mistake fare never jumps into a higher category. Similar trips (same destination, overlapping dates, about the
-same price) are one thing, and nothing is repeated until it is clearly cheaper.
+Fixed price limits on real prices, no "usually" (docs/DECISIONS.md 82). Categories, highest first:
+1. tunisia:  a trip of a Tunisia watch under its "Alert below" (and its airports' own limit) with fewer than
+             `tunisia_vacation_below` vacation days;
+2. priority: Jeddah, Medina (`priority_dests`) under `priority_alert_eur` with at most `priority_vacation_max` days;
+3. unusual:  Asia, Africa, Latin America, the Middle East or anything from `unusual_min_km` away, under
+             `unusual_eur_per_100km` per 100 km of distance (Istanbul 70 €, Jeddah 140 €: 3.9 and 3.5 €);
+4. europe:   everything else under `europe_alert_eur` with at most `europe_vacation_max` vacation days, or
+             `bridge_max_days` when the trip bridges a Baden-Württemberg holiday.
+A possible mistake fare costs at most `mistake_factor` of the cheapest price of every other date of that place
+(at least `mistake_min_dates` of them known): it passes any price limit, never the vacation limits, and goes first
+inside its own category. Visited places count only for categories 3 and 4. Similar trips (same destination,
+overlapping dates, about the same price) are one thing, and nothing is repeated until it is clearly cheaper.
 """
 
 from __future__ import annotations
@@ -19,15 +23,16 @@ from typing import TYPE_CHECKING, Literal
 
 from .config import AppConfig
 from .deals import group_similar, overlap
+from .geo import distance_km
 from .models import AirportInfo, Watch
-from .regions import boost
+from .regions import region
 from .trips import Trip
 
 if TYPE_CHECKING:
     from .db import Sent
 
-Kind = Literal["tunisia", "world", "short"]
-ORDER: tuple[Kind, ...] = ("tunisia", "world", "short")
+Kind = Literal["tunisia", "priority", "unusual", "europe"]
+ORDER: tuple[Kind, ...] = ("tunisia", "priority", "unusual", "europe")
 
 
 @dataclass
@@ -36,7 +41,8 @@ class Pick:
     watch: Watch
     trip: Trip
     similar: list[Trip] = field(default_factory=list)
-    effective: Decimal | None = None  # Tunisia: price with the cost of the vacation days
+    limit: Decimal | None = None  # the price limit it is under
+    mistake: bool = False
 
 
 @dataclass(frozen=True)
@@ -54,9 +60,9 @@ class Taste:
         a = self.airports.get(iata)
         return a.country_code if a else ""
 
-
-def effective_price(trip: Trip, config: AppConfig) -> Decimal:
-    return trip.total + Decimal(str(config.deal_penalties.vacation_day)) * Decimal(str(trip.vacation.days))
+    def km(self, origin: str, dest: str) -> float | None:
+        a, b = self.airports.get(origin), self.airports.get(dest)
+        return distance_km(a, b) if a and b else None
 
 
 def is_repeat(trip: Trip, sent: Iterable[Sent], config: AppConfig) -> bool:
@@ -76,56 +82,78 @@ def is_repeat(trip: Trip, sent: Iterable[Sent], config: AppConfig) -> bool:
     return False
 
 
-def worth_a_message(trip: Trip, config: AppConfig) -> bool:
-    """Known flights, a label, real money saved, and still a deal after the penalties."""
-    d = trip.deal
-    if d is None or trip.kind == "offer" or not d.label:
-        return False
-    return float(d.expected - trip.total) >= config.deal_min_saving_eur and 100 * d.score >= config.deal_min_score
-
-
 def is_mistake(trip: Trip, config: AppConfig) -> bool:
-    return worth_a_message(trip, config) and trip.deal is not None and trip.deal.label == "mistake"
+    """At most half (mistake_factor) of the cheapest price of every other date of that place, enough dates known."""
+    low = trip.other_low
+    return low is not None and trip.other_dates >= config.mistake_min_dates and trip.total <= Decimal(str(config.mistake_factor)) * low
 
 
-def points(trip: Trip, config: AppConfig, taste: Taste, kind: Kind) -> float:
-    """Deal score in % plus the boosts; higher is better."""
-    score = 100 * trip.deal.score if trip.deal else 0.0
-    if trip.bridge:
-        score += config.bridge_boost
-    if kind == "world":
-        score += boost(taste.country(trip.out.dest), config.region_boost)
-    return score
+def kind_of(watch: Watch, trip: Trip, config: AppConfig, taste: Taste, tunisian: set[str]) -> Kind | None:
+    """The category, or None: a Tunisian airport outside the Tunisia watch, or a place already seen."""
+    if watch.mode == "tunisia":
+        return "tunisia"
+    dest = trip.out.dest
+    if dest in tunisian:
+        return None
+    if dest in config.priority_dests:
+        return "priority"  # like Tunisia: a place to go back to, visited or not
+    if taste.seen(dest):
+        return None
+    km = taste.km(trip.out.origin, dest)
+    if region(taste.country(dest)) in config.unusual_regions or (km is not None and km >= config.unusual_min_km):
+        return "unusual"
+    return "europe"
 
 
-Entry = tuple[tuple, Watch, Trip]
+def limit_of(kind: Kind, watch: Watch, trip: Trip, config: AppConfig, taste: Taste) -> tuple[Decimal | None, float | None]:
+    """(price limit, vacation days limit). A price limit of None: only a mistake fare can make a message."""
+    if kind == "tunisia":
+        # Frankfurt, Stuttgart, Zurich: their own lower list limit counts too (the way there costs)
+        return (min(watch.alert_below_eur, trip.limit) if watch.alert_below_eur is not None else None), None
+    if kind == "priority":
+        return Decimal(str(config.priority_alert_eur)), config.priority_vacation_max
+    if kind == "unusual":
+        km = taste.km(trip.out.origin, trip.out.dest) or 0.0
+        per_km = Decimal(str(round(config.unusual_eur_per_100km * km / 100, 2)))
+        return max(Decimal(str(config.europe_alert_eur)), per_km), None
+    allowed = max(config.europe_vacation_max, config.bridge_max_days) if trip.bridge else config.europe_vacation_max
+    return Decimal(str(config.europe_alert_eur)), allowed
+
+
+@dataclass(frozen=True)
+class Entry:
+    order: tuple
+    kind: Kind
+    watch: Watch
+    trip: Trip
+    limit: Decimal | None
+    mistake: bool
 
 
 def candidates(watches: Sequence[tuple[Watch, list[Trip]]], config: AppConfig, taste: Taste) -> dict[Kind, list[Entry]]:
-    """Per category, best first. The sort key starts with 0 for a possible mistake fare."""
+    """Per category, best first: mistake fares, then the lowest share of the limit (a vacation day counts
+    `deal_penalties.vacation_day` euros, a bridge `bridge_boost` % less)."""
     out: dict[Kind, list[Entry]] = {k: [] for k in ORDER}
-    # Tunisia's own airports are judged only by Tunisia's own limit.
-    own = {d for w, _ in watches if w.mode == "tunisia" for d in (w.dests or [])}
+    tunisian = {d for w, _ in watches if w.mode == "tunisia" for d in (w.dests or [])}
+    day_cost = Decimal(str(config.deal_penalties.vacation_day))
     for watch, trips in watches:
         for t in trips:
+            if t.kind == "offer":  # a sweep price: the flights are not known yet
+                continue
+            kind = kind_of(watch, t, config, taste, tunisian)
+            if kind is None:
+                continue
+            limit, max_days = limit_of(kind, watch, t, config, taste)
+            if (max_days is not None and t.vacation.days > max_days) or (kind == "tunisia" and t.vacation.days >= config.tunisia_vacation_below):
+                continue
             mistake = is_mistake(t, config)
-            if watch.mode == "tunisia":
-                if t.vacation.days >= config.tunisia_vacation_below:
-                    continue
-                effective = effective_price(t, config)
-                if not (mistake or (watch.alert_below_eur is not None and effective <= watch.alert_below_eur)):
-                    continue
-                rank = float(effective) - (config.bridge_boost if t.bridge else 0)
-                out["tunisia"].append(((not mistake, rank, t.total, t.out_date, t.key, watch.id), watch, t))
+            if not mistake and (limit is None or t.total > limit):
                 continue
-            kind: Kind = "world" if watch.mode == "world" else "short"
-            if t.out.dest in own or taste.seen(t.out.dest) or not worth_a_message(t, config):
-                continue
-            if kind == "short" and t.vacation.days >= config.short_vacation_below:
-                continue
-            out[kind].append(((not mistake, -points(t, config, taste, kind), t.total, t.out_date, t.key, watch.id), watch, t))
+            base = (t.other_low if mistake else limit) or t.total
+            share = float((t.total + day_cost * Decimal(str(t.vacation.days))) / base) - (config.bridge_boost / 100 if t.bridge else 0)
+            out[kind].append(Entry((not mistake, share, t.total, t.out_date, t.key, watch.id), kind, watch, t, limit, mistake))
     for entries in out.values():
-        entries.sort(key=lambda e: e[0])
+        entries.sort(key=lambda e: e.order)
     return out
 
 
@@ -133,10 +161,10 @@ def choose(watches: Sequence[tuple[Watch, list[Trip]]], sent: Sequence[Sent], co
     """The one message of this run, or None."""
     found = candidates(watches, config, taste or Taste())
     for kind in ORDER:
-        fresh = [(w, t) for _, w, t in found[kind] if not is_repeat(t, sent, config)]
+        fresh = [e for e in found[kind] if not is_repeat(e.trip, sent, config)]
         if not fresh:
             continue
-        watch = fresh[0][0]
-        head, *similar = group_similar([t for w, t in fresh if w is watch], config.alert_group_eur)[0]
-        return Pick(kind, watch, head, similar, effective_price(head, config) if kind == "tunisia" else None)
+        first = fresh[0]
+        head, *similar = group_similar([e.trip for e in fresh if e.watch is first.watch], config.alert_group_eur)[0]
+        return Pick(kind, first.watch, head, similar, first.limit, first.mistake)
     return None

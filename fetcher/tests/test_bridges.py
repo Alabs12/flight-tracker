@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import replace
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 
 import holidays
@@ -16,6 +17,7 @@ from test_planner import TODAY, world_tasks
 
 from flight_tracker import db
 from flight_tracker.config import AppConfig
+from flight_tracker.deals import Deal
 from flight_tracker.planner import bridge_windows
 from flight_tracker.trips import build_trips
 from flight_tracker.vacation import bridge, bw_holidays, weekday_holidays
@@ -113,11 +115,16 @@ def test_world_sweeps_the_days_before_each_holiday_for_short_and_medium_trips():
     assert world_tasks(bridges=True, config=AppConfig(bridge_search=False)) == []
 
 
+def rated(t, usual: float):
+    pct = 1 - float(t.total) / usual
+    return replace(t, deal=Deal(Decimal(str(usual)), pct, pct, Decimal(0), "deal", 1.0))
+
+
 def test_a_bridge_is_not_crowded_out_of_the_world_list_by_plain_weekends():
     plain = [
-        replace(trip(100 + i, "BUD", out=f"2027-05-{14 + i:02d}", back=f"2027-05-{16 + i:02d}", usual=200), band="near") for i in range(PER_MONTH)
+        rated(replace(trip(100 + i, "BUD", out=f"2027-05-{14 + i:02d}", back=f"2027-05-{16 + i:02d}"), band="near"), 200) for i in range(PER_MONTH)
     ]
-    holiday = replace(trip(108, "BUD", out="2027-05-05", back="2027-05-09", usual=200, vac=1.0), band="near", bridge="Ascension Day")
+    holiday = rated(replace(trip(108, "BUD", out="2027-05-05", back="2027-05-09", vac=1.0), band="near", bridge="Ascension Day"), 200)
     assert holiday in prune([*plain, holiday], bridge_boost=10)
     assert holiday not in prune([*plain, holiday], bridge_boost=0)
 

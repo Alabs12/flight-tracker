@@ -1,4 +1,5 @@
 export const SOURCES = ["kiwi", "google", "tunisair", "volotea", "ryanair", "wizz"];
+export const REGIONS = ["asia", "africa", "latin_america", "middle_east", "eastern_europe"];
 
 /** Everything in `app_settings` that the UI can edit. Defaults mirror fetcher/src/flight_tracker/config.py. */
 export type SettingDef = {
@@ -22,14 +23,20 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
   {
     title: "Alerts",
     items: [
-      { key: "alert_redrop_eur", label: "Repeat a trip after a drop of €", help: "One message per run. A trip, or a similar one, comes again only when it is this much cheaper.", type: "number", fallback: 10, min: 1, max: 500 },
+      { key: "alert_redrop_eur", label: "Repeat a trip after a drop of €", help: "At most one message per run, only under the limits below. A trip, or a similar one, comes again only when it is this much cheaper.", type: "number", fallback: 10, min: 1, max: 500 },
       { key: "alert_group_eur", label: "Similar: within €", help: "Same destination, overlapping dates and a price this close are one deal.", type: "number", fallback: 10, min: 0, max: 200 },
-      { key: "deal_min_saving_eur", label: "No message for saving less than €", help: "Compared with the usual price. Tunisia has its own limit.", type: "number", fallback: 25, min: 0, max: 1000 },
-      { key: "deal_min_score", label: "No message below a score of %", help: "% below usual after the penalties.", type: "number", fallback: 20, min: -100, max: 100 },
-      { key: "tunisia_vacation_below", label: "Tunisia: fewer vacation days than", help: "First in line: a Tunisia trip under its \"Alert below\" with fewer vacation days than this.", type: "number", fallback: 3, min: 0.5, max: 30 },
-      { key: "short_vacation_below", label: "Short trip: fewer vacation days than", help: "Third in line, after World: Weekend trips to places not visited yet.", type: "number", fallback: 1, min: 0.5, max: 30 },
-      { key: "region_boost", label: "Region boost (score points)", help: "World messages: 10 = as if 10 % cheaper. Regions not listed count 0.", type: "json", fallback: { asia: 10, africa: 10, latin_america: 10, eastern_europe: 10, middle_east: 10 } },
-      { key: "bridge_boost", label: "Bridge boost (score points)", help: "A trip over a holiday with 0.5 to 2 vacation days. Tunisia, ranked by price: euros.", type: "number", fallback: 10, min: 0, max: 100 },
+      { key: "tunisia_vacation_below", label: "1 Tunisia: fewer vacation days than", help: "A Tunisia trip under its \"Alert below\" (Watches) and its airports' own limit.", type: "number", fallback: 4, min: 0.5, max: 30 },
+      { key: "priority_dests", label: "2 Priority places", help: "Airport codes. Visited or not, ahead of everything but Tunisia.", type: "list", fallback: ["JED", "MED"] },
+      { key: "priority_alert_eur", label: "2 Priority: return under €", help: "", type: "number", fallback: 180, min: 1, max: 5000 },
+      { key: "priority_vacation_max", label: "2 Priority: at most vacation days", help: "", type: "number", fallback: 7, min: 0, max: 30 },
+      { key: "unusual_regions", label: "3 Far away: regions", help: "asia, africa, latin_america, middle_east, eastern_europe. Anything farther than the distance below counts too.", type: "list", fallback: ["asia", "africa", "latin_america", "middle_east"] },
+      { key: "unusual_min_km", label: "3 Far away: from km", help: "", type: "number", fallback: 2500, min: 500, max: 20000 },
+      { key: "unusual_eur_per_100km", label: "3 Far away: € per 100 km", help: "Return price per 100 km of distance: Istanbul 1,820 km → 71 €, Jeddah 4,030 km → 157 €, Tokyo 9,500 km → 370 €.", type: "number", fallback: 3.9, min: 0.5, max: 50 },
+      { key: "europe_alert_eur", label: "4 Europe: return under €", help: "Everything else, not visited yet. Also the lowest limit of \"Far away\".", type: "number", fallback: 50, min: 1, max: 5000 },
+      { key: "europe_vacation_max", label: "4 Europe: at most vacation days", help: "A bridge over a holiday may use up to \"Bridge: at most vacation days\".", type: "number", fallback: 1, min: 0, max: 30 },
+      { key: "mistake_factor", label: "Mistake fare: at most × other dates", help: "0.5 = half the cheapest price of every other week of that place. Passes any price limit, not the vacation limits.", type: "number", fallback: 0.5, min: 0.05, max: 1 },
+      { key: "mistake_min_dates", label: "Mistake fare: other dates known", help: "", type: "number", fallback: 8, min: 2, max: 100 },
+      { key: "bridge_boost", label: "Bridge boost (%)", help: "A trip over a holiday with 0.5 to 2 vacation days ranks as if this many % cheaper.", type: "number", fallback: 10, min: 0, max: 100 },
       { key: "bridge_max_days", label: "Bridge: at most vacation days", help: "", type: "number", fallback: 2, min: 0.5, max: 5 },
       { key: "bridge_search", label: "Search around holidays", help: "Explore: trips that its day patterns miss. World: about 20 extra sweeps a day.", type: "switch", fallback: true },
       { key: "source_fail_alert_runs", label: "Source alert after failed runs", help: "Telegram message when a source fails this many runs in a row.", type: "number", fallback: 3, min: 1, max: 50 },
@@ -38,7 +45,7 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
   {
     title: "Deal score",
     items: [
-      { key: "deal_pct", label: "Deal from % below usual", help: "", type: "number", fallback: 40, min: 1, max: 99 },
+      { key: "deal_pct", label: "Deal from % below usual", help: "Labels and sorting in the app; messages use the fixed limits under Alerts.", type: "number", fallback: 40, min: 1, max: 99 },
       { key: "mistake_pct", label: "Possible mistake fare from %", help: "Needs at least half real data behind the usual price.", type: "number", fallback: 60, min: 1, max: 99 },
       { key: "deal_penalties", label: "Penalties in €", help: "Vacation day; per hour beyond slow_factor × the best known time; overnight layover; self-transfer; each departure between 00:00 and 05:00.", type: "json", fallback: { vacation_day: 10, slow_hour: 8, slow_factor: 1.6, overnight_layover: 20, self_transfer: 25, night_departure: 15 } },
       { key: "deal_prior", label: "Distance prior", help: "Return price = base + per_km × km, per distance band. \"python -m flight_tracker calibrate\" fits it to the stored fares.", type: "json", fallback: { base: [92.4, -128.8, 528.7], per_km: [0.0342, 0.119, 0.0492], borders_km: [2500, 6000] } },
@@ -149,7 +156,12 @@ export function parseSetting(def: SettingDef, text: string): unknown {
   }
   if (def.type === "list") {
     const items = value.split(/[\s,]+/).filter(Boolean);
-    if (def.key === "hubs") {
+    if (def.key === "unusual_regions") {
+      const names = items.map((i) => i.toLowerCase());
+      if (names.some((n) => !REGIONS.includes(n))) throw new Error(`${def.label}: only ${REGIONS.join(", ")}`);
+      return names;
+    }
+    if (def.key === "hubs" || def.key === "priority_dests") {
       const codes = items.map((i) => i.toUpperCase());
       if (codes.some((c) => !/^[A-Z]{3}$/.test(c))) throw new Error(`${def.label}: use 3-letter airport codes`);
       return codes;

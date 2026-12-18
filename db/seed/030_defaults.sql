@@ -34,7 +34,7 @@ WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'explore')
 
 INSERT INTO app_settings (key, value) VALUES ('default_watches_seeded', 'true') ON CONFLICT (key) DO NOTHING;
 
-UPDATE watches SET alert_below_eur = 80 WHERE mode = 'tunisia' AND alert_below_eur IS NULL
+UPDATE watches SET alert_below_eur = 100 WHERE mode = 'tunisia' AND alert_below_eur IS NULL
   AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'world_watch_seeded');
 
 INSERT INTO watches (owner, name, mode, origins, dests, nights_min, nights_max, max_price_eur, max_stops, bands)
@@ -46,6 +46,17 @@ WHERE NOT EXISTS (SELECT 1 FROM watches WHERE mode = 'world')
   AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'world_watch_seeded');
 
 INSERT INTO app_settings (key, value) VALUES ('world_watch_seeded', 'true') ON CONFLICT (key) DO NOTHING;
+
+-- Jeddah and Medina (migration 008 adds them to an existing database); World also from Frankfurt beyond Europe.
+UPDATE watches SET far_origins = '{FRA}' WHERE mode = 'world' AND dests IS NULL AND far_origins = '{}'
+  AND NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'priority_watch_seeded');
+
+INSERT INTO watches (owner, name, mode, origins, dests, nights_min, nights_max, max_price_eur, max_stops, bands)
+SELECT 1, 'Jeddah & Medina', 'world', '{BSL,SXB,FKB,FRA}', '{JED,MED}', 3, 10, 600, 1,
+       '[{"name": "far", "to_km": null, "nights_min": 3, "nights_max": 10, "vac_min": null, "vac_max": 7, "penalise": false, "max_stops": 1, "weekend": false}]'
+WHERE NOT EXISTS (SELECT 1 FROM app_settings WHERE key = 'priority_watch_seeded');
+
+INSERT INTO app_settings (key, value) VALUES ('priority_watch_seeded', 'true') ON CONFLICT (key) DO NOTHING;
 
 -- Places Ala has been to (once: removing one in the app keeps it removed).
 INSERT INTO visited (owner, metro)

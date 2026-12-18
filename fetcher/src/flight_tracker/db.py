@@ -1033,26 +1033,31 @@ def alert_trips(conn: Conn, config: AppConfig, today: date) -> dict[int, list[Tr
     """What alerts.choose looks at, without legs: a trip's route and dates come from its key, its price sits on the first leg.
     `full_trip` brings back the real legs of the one that is sent.
 
-    The server leaves out what can never make a message, by the same rules and arithmetic as alerts.candidates (which
-    decides on the rest): sweep prices, past trips, Tunisia trips at or above its vacation limit that are neither under
-    "Alert below" nor a possible mistake fare worth a message, other trips not worth a message (alerts.worth_a_message),
-    and what was reported before and is not clearly cheaper since (alerts.is_repeat).
+    Each row carries the cheapest stored price of the same place on dates more than a week away (`other_low`, on
+    `other_dates` dates): what a possible mistake fare is measured against. The server leaves out what can never make
+    a message by alerts.candidates' rules, with limits at least as wide (alerts.candidates decides on the rest): sweep
+    prices, past trips, Tunisia trips with too many vacation days, trips over every price limit that are no possible
+    mistake fare, and what was reported before and is not clearly cheaper since (alerts.is_repeat).
     """
     rows = conn.execute(
-        """WITH sent AS (
+        f"""WITH sent AS (
                SELECT w.owner, a.trip_key, min(a.dest) AS dest, min(a.out_date) AS out_date, min(a.ret_date) AS ret_date, min(a.price_eur) AS p
                FROM alerts_sent a JOIN watches w ON w.id = a.watch_id
                WHERE a.out_date IS NULL OR a.out_date >= current_date - 1 GROUP BY 1, 2
            )
            SELECT c.watch_id, c.trip_key, c.vacation_days::float8 AS vacation_days, c.vacation_estimated, c.nights, c.total_eur,
-                  c.kind, c.band, c.expected_eur, c.deal_label, c.deal_raw, c.bridge
-           FROM trip_cache c JOIN watches w ON w.id = c.watch_id JOIN users u ON u.id = w.owner,
-                LATERAL (SELECT c.deal_label <> '' AND (c.expected_eur - c.total_eur) >= %(saving)s AND 100 * c.deal_raw[2] >= %(score)s AS worth) x
+                  c.kind, c.band, c.expected_eur, c.deal_label, c.deal_raw, c.bridge, c.max_allowed_eur, r.low AS other_low, r.n AS other_dates
+           FROM trip_cache c JOIN watches w ON w.id = c.watch_id JOIN users u ON u.id = w.owner
+                LEFT JOIN airports o ON o.iata = c.origin LEFT JOIN airports d ON d.iata = c.dest_in,
+                LATERAL (SELECT min(x.total_eur) AS low, count(DISTINCT x.out_date)::int AS n FROM trip_cache x
+                         WHERE x.watch_id = c.watch_id AND x.dest_in = c.dest_in AND x.out_date >= %(today)s
+                           AND abs(x.out_date - c.out_date) > 7) r
            WHERE c.shown AND w.active AND u.active AND w.alerts_enabled AND c.kind <> 'offer' AND c.out_date >= %(today)s
-             AND CASE WHEN w.mode = 'tunisia' THEN c.vacation_days < %(tv)s
-                           AND ((x.worth AND c.deal_label = 'mistake') OR c.total_eur + %(vd)s * c.vacation_days <= w.alert_below_eur)
-                      WHEN w.mode = 'explore' THEN c.vacation_days < %(sv)s AND x.worth
-                      ELSE x.worth END
+             AND (w.mode <> 'tunisia' OR c.vacation_days < %(tv)s)
+             AND (c.total_eur <= CASE WHEN w.mode = 'tunisia' THEN least(w.alert_below_eur, c.max_allowed_eur)
+                                      WHEN c.dest_in = ANY(%(prio)s) THEN %(prio_eur)s
+                                      ELSE greatest(%(eur)s, %(per100)s * COALESCE({_KM}, 0) / 100 + 1) END
+                  OR (r.n >= %(dates)s AND c.total_eur <= %(factor)s * r.low))
              AND NOT EXISTS (
                  SELECT 1 FROM sent s WHERE s.owner = w.owner AND (
                      (s.trip_key = c.trip_key AND c.total_eur > s.p - %(redrop)s)
@@ -1063,12 +1068,14 @@ def alert_trips(conn: Conn, config: AppConfig, today: date) -> dict[int, list[Tr
         {
             "today": today,
             "tv": config.tunisia_vacation_below,
-            "sv": config.short_vacation_below,
-            "vd": Decimal(str(config.deal_penalties.vacation_day)),
+            "prio": [d.upper() for d in config.priority_dests],
+            "prio_eur": Decimal(str(config.priority_alert_eur)),
+            "eur": Decimal(str(config.europe_alert_eur)),
+            "per100": config.unusual_eur_per_100km,
+            "dates": config.mistake_min_dates,
+            "factor": Decimal(str(config.mistake_factor)),
             "redrop": config.alert_redrop_eur,
             "group": config.alert_group_eur,
-            "saving": config.deal_min_saving_eur,
-            "score": config.deal_min_score,
         },
     ).fetchall()
     found: dict[int, list[Trip]] = {}
@@ -1085,7 +1092,8 @@ def _stored_trip(r: dict[str, Any]) -> Trip:
     out, ret = r["trip_key"].split("|")
     return Trip(
         _key_journey(out, r["total_eur"]), _key_journey(ret, Decimal(0)), VacationCost(r["vacation_days"], r["vacation_estimated"]), r["nights"], "",
-        r["total_eur"], kind=r["kind"], band=r["band"], deal=deal, bridge=r["bridge"],
+        r.get("max_allowed_eur") or r["total_eur"], kind=r["kind"], band=r["band"], deal=deal, bridge=r["bridge"],
+        other_low=r.get("other_low"), other_dates=r.get("other_dates") or 0,
     )  # fmt: skip
 
 

@@ -32,7 +32,7 @@ def test_every_result_is_counted_per_function(conn):
     db.load_watches(conn)
     conn.execute("SELECT repeat('x', 1000) AS a FROM generate_series(1, 10)")
     used = meter.since(before)
-    assert used.by_caller["db.load_watches"].rows == 3
+    assert used.by_caller["db.load_watches"].rows == 4
     other = used.by_caller["other"]  # asked from here, not from the package
     assert (other.queries, other.rows) == (1, 10)
     assert 10 * (1000 + 7 + 4) <= other.bytes < 10 * (1000 + 7 + 4) + 200

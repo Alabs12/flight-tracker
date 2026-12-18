@@ -85,12 +85,14 @@ describe("holidays and bridges", () => {
 
 describe("settings of what matters", () => {
   const def = (key: string) => SETTINGS.find((d) => d.key === key)!;
-  it("accepts region weights for known regions only", () => {
-    expect(parseSetting(def("region_boost"), '{"asia": 20, "africa": 0}')).toEqual({ asia: 20, africa: 0 });
-    expect(() => parseSetting(def("region_boost"), '{"western_europe": 5}')).toThrow();
-    expect(() => parseSetting(def("region_boost"), '{"asia": -5}')).toThrow();
+  it("accepts known regions and airport codes only", () => {
+    expect(parseSetting(def("unusual_regions"), "Asia, africa eastern_europe")).toEqual(["asia", "africa", "eastern_europe"]);
+    expect(() => parseSetting(def("unusual_regions"), "asia, western_europe")).toThrow();
+    expect(parseSetting(def("priority_dests"), "jed, MED")).toEqual(["JED", "MED"]);
+    expect(() => parseSetting(def("priority_dests"), "Jeddah")).toThrow();
   });
-  it("has the bridge and vacation limits with the fetcher's defaults", () => {
-    expect(["tunisia_vacation_below", "short_vacation_below", "bridge_boost", "bridge_max_days", "bridge_search"].map((k) => def(k).fallback)).toEqual([3, 1, 10, 2, true]);
+  it("has the message limits with the fetcher's defaults", () => {
+    const keys = ["tunisia_vacation_below", "priority_alert_eur", "priority_vacation_max", "unusual_eur_per_100km", "europe_alert_eur", "europe_vacation_max", "mistake_factor", "bridge_max_days", "bridge_search"];
+    expect(keys.map((k) => def(k).fallback)).toEqual([4, 180, 7, 3.9, 50, 1, 0.5, 2, true]);
   });
 });

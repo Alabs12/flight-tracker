@@ -22,8 +22,21 @@ App changes take effect with the next run; "Recompute results" on a watch page a
 
 A new origin must first be added under Settings.
 
-**Tunisia: Alert below** (80 €): message when price + 10 € per vacation day is at most this and the trip needs fewer than 3 vacation days.
-Empty = only possible mistake fares.
+**Tunisia: Alert below** (100 €): message when the return price is at most this (and at most the own limit of the airports involved,
+so Frankfurt, Stuttgart and Zurich stay at 80 €) and the trip needs fewer than 4 vacation days. Empty = only possible mistake fares.
+
+**Messages** (DECISIONS 82): one per run at most, only for trips under a fixed limit on the real price, highest category first:
+
+| | Category | Message when | Vacation days |
+|---|---|---|---|
+| 1 | Tunisia | under "Alert below" (100 €) | fewer than 4 |
+| 2 | Jeddah, Medina | under 180 € (visited or not) | at most 7 |
+| 3 | Far away: Asia, Africa, Latin America, Middle East, or 2,500 km and more | under 3.9 € per 100 km (Istanbul 71 €, Jeddah 157 €, Tokyo 370 €), at least 50 € | no limit of its own |
+| 4 | Europe, everything else | under 50 € | at most 1; 2 for a bridge over a BW holiday |
+
+A **possible mistake fare** costs at most half the cheapest stored price of the same place on dates more than a week away (8 such dates
+known at least): it passes any price limit, not the vacation limits, and goes first inside its own category. Visited places count for 3
+and 4 only. The same trip comes again only 10 € cheaper; similar dates of a place within 10 € are one message.
 
 **Visited places** (Settings → Visited places, `/settings/visited`, every person their own): a world map of every city we know. Click a city to
 switch it, a country to mark all of it (asks first); or search by city, country or airport code. Airports of one city count as one place.
@@ -35,7 +48,11 @@ Visited places never make a message (Tunisia excepted) and are hidden in Explore
 |---|---|---|---|---|
 | under 2,500 km | 2 to 4 | any, cost points | 1 | must contain a Saturday |
 | 2,500 to 6,000 km | 4 to 9 | any, cost points | 1 | |
-| over 6,000 km | follow (7 to 14) | 5 to 8, others are not shown, no points | 2 | "Long-haul also from" adds airports, off by default |
+| over 6,000 km | follow (7 to 14) | 5 to 8, others are not shown, no points | 2 | |
+
+"Beyond Europe also from" adds airports to every band but the nearest: the World watch has Frankfurt there (a long trip is worth the way to
+a big hub; Europe stays local). **Jeddah & Medina** is a World watch of named places: BSL, SXB, FKB and FRA, 3 to 10 nights, at most 7
+vacation days, 1 stop, every week of the year.
 
 ## Settings (app → Settings, owner only)
 
@@ -48,12 +65,14 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `half_day_return_arrival` | 10:00 | Landing on a working day by then costs 0.5 day |
 | `night_arrival_cutoff` | 03:00 | Landing before then counts as the evening before |
 | `alert_redrop_eur`, `alert_group_eur` | 10, 10 | Repeat only when this much cheaper; similar = within this |
-| `deal_min_saving_eur`, `deal_min_score` | 25, 20 | No message below (€ saved, score in %) |
-| `tunisia_vacation_below`, `short_vacation_below` | 3, 1 | Tunisia and Weekend messages only for trips with fewer vacation days |
-| `region_boost` | asia, africa, latin_america, eastern_europe, middle_east: 10 each | Score points for World messages; other regions 0 |
-| `bridge_boost`, `bridge_max_days` | 10, 2 | A bridge (0.5 to 2 vacation days over a holiday) ranks this much better; Tunisia: euros |
+| `tunisia_vacation_below` | 4 | 1 Tunisia: fewer vacation days than this |
+| `priority_dests`, `priority_alert_eur`, `priority_vacation_max` | JED MED, 180, 7 | 2 Priority places: under this price, at most these vacation days, visited or not |
+| `unusual_regions`, `unusual_min_km`, `unusual_eur_per_100km` | asia africa latin_america middle_east, 2,500, 3.9 | 3 Far away: these regions or this far; return price per 100 km of distance |
+| `europe_alert_eur`, `europe_vacation_max` | 50, 1 | 4 Europe: under this price, at most these vacation days. Also the lowest limit of 3 |
+| `mistake_factor`, `mistake_min_dates` | 0.5, 8 | Possible mistake fare: at most this share of the cheapest other week, with that many other dates known |
+| `bridge_boost`, `bridge_max_days` | 10, 2 | A bridge (0.5 to 2 vacation days over a holiday) ranks as if this many % cheaper; Europe messages allow this many vacation days for it |
 | `bridge_search` | on | Explore's "Bridge" pattern and World's sweeps around holidays (about 20 a day) |
-| `deal_pct`, `mistake_pct` | 40, 60 | % below usual for the labels |
+| `deal_pct`, `mistake_pct` | 40, 60 | % below usual for the labels and sorting in the app (not for messages) |
 | `deal_penalties` | vacation_day 10, slow_hour 8, slow_factor 1.6, overnight_layover 20, self_transfer 25, night_departure 15 | € added before comparing |
 | `deal_prior` | see DECISIONS 60 | Expected return price by distance. Not used for Tunisia (DECISIONS 69) |
 | `deal_full_fares`, `deal_full_days` | 15, 7 | Stored data that replaces the prior |

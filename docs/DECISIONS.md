@@ -285,3 +285,34 @@ runs and 6 retries):
 Fetcher at this size: about 15 GB a month before, 1.3 to 2.1 GB after. Neon measured 5 GB in 18 days (about 8 GB a month), so the real data
 is about 0.55 of the test size: **about 8 GB a month before, 0.7 to 1.2 GB after for the fetcher, plus about 0.25 GB for the app at 10
 search pages a day (0.6 GB before)**. Under 2 GB at the current run frequency; the guard keeps it under 5 GB in any case.
+
+## Messages on fixed limits (2026-12-18)
+
+Ala on the messages of 16 to 18 December (17 in two days, three of them the same Barcelona flight): "usually" said Barcelona 110 €, Prague
+225 €, Hamburg 240 €, so ordinary prices were "40 % below usual". It is an estimate from distance and medians, and prices change with the
+season and drop once a flight goes on sale. What Ala wants are real prices: Jeddah for 140 €, Istanbul for 70 €, Europe for 30 to 60 €.
+
+82. **Messages use fixed limits on the real price, never "usually"** (replaces 72 and 73). Highest category first, one message per run:
+    1. *Tunisia*: under the watch's "Alert below" (now **100 €**, and the own limit of the airports, so FRA/STR/ZRH stay at 80 €) with
+       **fewer than 4** vacation days. No euros per vacation day any more.
+    2. *Priority places* (`priority_dests`: **Jeddah, Medina**): under **180 €** with at most **7** vacation days, visited or not.
+    3. *Far away*: Asia, Africa, Latin America, the Middle East (Turkey and Egypt included), or **2,500 km** and more (the Canaries, the
+       Americas): under **3.9 € per 100 km** of distance, at least 50 €. Istanbul (1,820 km, 70 €) and Jeddah (4,030 km, 140 €) are both
+       about 3.5 to 3.9 € per 100 km; so Tashkent is 188 €, Cairo 110 €, Bangkok 356 €, Tokyo 370 €. No vacation limit beyond the bands.
+    4. *Europe* (Eastern Europe included): under **50 €** with at most **1** vacation day, or 2 when the trip bridges a Baden-Württemberg
+       holiday (74), so a holiday plus a weekend plus 1 or 2 days off makes a long trip.
+    Inside a category: mistake fares first, then the lowest share of its limit, a vacation day counting 10 € and a bridge 10 % less.
+    Visited places count only for 3 and 4. The deal label, "usually" and the score stay in the app for sorting; messages no longer use them.
+    Checked against the messages of 16 to 18 December: of the 17, only Doha (155 €, limit 178 €) would have come.
+83. **Possible mistake fare** = at most **half** the cheapest stored price of the same place on dates **more than a week away**, with at
+    least **8** such dates known. Real prices of the same months instead of history: it works without the price history that was lost with the
+    old database, and it is what a mistake fare is (a price far below every other date). It passes any price limit, not the vacation limits,
+    and goes first only inside its own category. The message says "N % below every other date" and every message ends with "other weeks
+    from X €", the cheapest of those dates. The server computes both for the trips it sends (`db.alert_trips`).
+84. **Jeddah & Medina** is its own World watch with named places, so both are searched every week of the year: BSL, SXB, FKB and FRA, 3 to
+    10 nights, at most 7 vacation days, 1 stop. Migration 008 adds it once (a flag keeps a deleted watch deleted). A watch of named places is
+    rebuilt only when a route to those places changed.
+85. **Frankfurt beyond Europe.** A World watch's extra origins (`far_origins`, "Beyond Europe also from") now count for every band but the
+    nearest, and the World watch has FRA there: a long trip is worth the way to the bigger hub, Europe trips stay at BSL, SXB and FKB. World
+    watches are searched by Kiwi only, so this adds FRA to Kiwi's sweeps and lookups; Ryanair and Wizz are not asked about FRA.
+

@@ -115,7 +115,7 @@ export function newWatch(mode: WatchInput["mode"]): WatchInput {
     interesting_dests: [],
     bands: [],
     far_origins: [],
-    alert_below_eur: mode === "tunisia" ? 80 : null,
+    alert_below_eur: mode === "tunisia" ? 100 : null,
     alerts_enabled: true,
     active: true,
   };

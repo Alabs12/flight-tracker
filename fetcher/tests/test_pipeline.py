@@ -52,8 +52,11 @@ def one(conn, sql, *args):
 
 def test_migrations_are_idempotent_and_seed_defaults(conn):
     assert not [x for x in db.migrate(conn) if not x.startswith("seed/")]
-    assert one(conn, "SELECT array_agg(mode ORDER BY id) FROM watches") == ["tunisia", "explore", "world"]
-    assert one(conn, "SELECT alert_below_eur FROM watches WHERE mode = 'tunisia'") == 80
+    assert one(conn, "SELECT array_agg(mode ORDER BY id) FROM watches") == ["tunisia", "explore", "world", "world"]
+    assert one(conn, "SELECT alert_below_eur FROM watches WHERE mode = 'tunisia'") == 100
+    assert one(conn, "SELECT far_origins FROM watches WHERE mode = 'world' AND dests IS NULL") == ["FRA"]  # beyond Europe also from Frankfurt
+    jeddah = conn.execute("SELECT origins, dests, bands FROM watches WHERE dests @> '{JED}'").fetchone()
+    assert jeddah["origins"] == ["BSL", "SXB", "FKB", "FRA"] and jeddah["dests"] == ["JED", "MED"] and jeddah["bands"][0]["vac_max"] == 7
     assert one(conn, "SELECT max_price_by_origin->>'FRA' FROM watches WHERE mode = 'tunisia'") == "80"
     assert str(one(conn, "SELECT after_work_dep FROM origin_settings WHERE iata = 'FKB'")) == "18:15:00"
     conn.execute("DELETE FROM watches")
@@ -169,7 +172,7 @@ def test_tunisia_alert_and_no_repeats_across_runs(conn):
         runner(conn, now=now, telegram=telegram).run("recompute")
         return [m["text"] for m in telegram.messages]
 
-    store_tunisia(conn, 30, 30)  # 60 plus 2 vacation days = 80: just in
+    store_tunisia(conn, 30, 30)  # 60 €, 2 vacation days: under 100 € and fewer than 4 days
     first = deals(NOW)
     assert len(first) == 1 and "🇹🇳 <b>TUNISIA</b>" in first[0] and "Total <b>60 €</b>" in first[0] and "usually" not in first[0]
     assert deals(NOW + timedelta(hours=1)) == []
@@ -182,8 +185,8 @@ def test_tunisia_alert_and_no_repeats_across_runs(conn):
     assert deals(NOW + timedelta(hours=5)) == []
 
 
-def test_tunisia_above_its_limit_stays_silent_even_when_it_is_a_deal(conn):
-    store_tunisia(conn, 32, 43)  # 75 plus 2 days = 95
+def test_tunisia_above_its_alert_price_stays_silent(conn):
+    store_tunisia(conn, 60, 43)  # 103 €
     telegram = FakeTelegram()
     runner(conn, telegram=telegram).run("recompute")
     assert telegram.messages == []
@@ -421,7 +424,7 @@ def test_a_lead_is_looked_up_reported_once_and_shown_with_its_flights(conn):
     assert [(h["origin"], h["dest"]) for h in halves] == [("BSL", "ZAG"), ("ZAG", "BSL")]
     assert sum(h["price_eur"] for h in halves) == 43 and len({h["booking_url"] for h in halves}) == 1 and halves[0]["duration_min"] == 90
     assert "return=2027-01-25" in halves[0]["booking_url"]
-    assert len(telegram.messages) == 1 and "<b>WORLD</b>" in telegram.messages[0]["text"]
+    assert len(telegram.messages) == 1 and "<b>EUROPE</b>" in telegram.messages[0]["text"]  # Zagreb, 43 €, half a vacation day
     ((book,), (app,)) = telegram.messages[0]["reply_markup"]["inline_keyboard"]
     assert book["text"] == "Book trip" and "kiwi.com/deep" in book["url"] and app["url"].startswith("https://app.example/trip?watch=")
     quiet = FakeTelegram()
@@ -586,11 +589,13 @@ def test_a_real_tunisian_mistake_fare_is_reported_once(conn):
     runner(conn).run("recompute")
     later = NOW + timedelta(days=2)
     stored_month(conn, later)
-    cheap = [fare("BSL-NBE", "2027-01-14", 10, "day", "google"), fare("NBE-BSL", "2027-01-17", 12, "day", "google")]
+    # Thursday to Sunday, a week after the other departures (1 to 13 January: 91 € and up)
+    cheap = [fare("BSL-NBE", "2027-01-21", 10, "day", "google"), fare("NBE-BSL", "2027-01-24", 12, "day", "google")]
     db.upsert_fares(conn, cheap, later)
     telegram = FakeTelegram()
     runner(conn, now=later, telegram=telegram).run("recompute")
-    assert "<b>MISTAKE FARE</b>" in telegram.messages[0]["text"] and "Total <b>22 €</b>" in telegram.messages[0]["text"]
+    text = telegram.messages[0]["text"]
+    assert "<b>MISTAKE FARE</b>, 76 % below every other date" in text and "Total <b>22 €</b>, other weeks from 91 €" in text
     runner(conn, now=later + timedelta(minutes=5), telegram=telegram).run("recompute")
     assert sum("Total <b>22 €</b>" in m["text"] for m in telegram.messages) == 1
 

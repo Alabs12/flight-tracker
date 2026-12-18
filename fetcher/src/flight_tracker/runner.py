@@ -716,6 +716,8 @@ class Runner:
             if w.mode == "tunisia":
                 dests = set(w.dests or [])
                 places = dests if places & dests else set()
+            elif w.dests is not None:  # a watch of named places (Jeddah & Medina): only those
+                places &= set(w.dests)
             elif w.mode == "explore" and w.max_stops > 0 and hubs:
                 via = {x for o, d in changed for x in (o, d) if x in hubs and {o, d} & homes}
                 if via:

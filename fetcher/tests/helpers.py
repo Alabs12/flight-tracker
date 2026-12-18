@@ -49,7 +49,7 @@ FRI_MON = Pattern(name="Fri→Mon", out_dow=[5], ret_dow=[1])
 
 def tunisia(**kw) -> Watch:
     base = dict(id=1, name="Tunisia", mode="tunisia", origins=["BSL", "SXB", "FKB", "STR"], dests=["TUN", "NBE", "MIR"],
-                nights_min=2, nights_max=5, max_price_eur=120, max_price_by_origin={"STR": 80}, alert_below_eur=80)  # fmt: skip
+                nights_min=2, nights_max=5, max_price_eur=120, max_price_by_origin={"STR": 80}, alert_below_eur=100)  # fmt: skip
     return Watch(**{**base, **kw})
 
 

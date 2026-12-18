@@ -79,10 +79,13 @@ def test_borders_are_editable():
     assert [w.band_for(km).name for km in (999, 1000)] == ["a", "b"]
 
 
-def test_extra_long_haul_origins_are_off_by_default_and_only_count_for_the_last_band():
+def test_extra_origins_are_off_by_default_and_count_for_every_band_but_the_nearest():
     assert world().origins_for(FAR) == ["BSL", "SXB", "FKB"]
-    w = world(far_origins=["ZRH"])
-    assert w.origins_for(FAR) == ["BSL", "SXB", "FKB", "ZRH"] and w.origins_for(MID) == ["BSL", "SXB", "FKB"]
+    w = world(far_origins=["FRA"])
+    assert w.origins_for(FAR) == w.origins_for(MID) == ["BSL", "SXB", "FKB", "FRA"]
+    assert w.origins_for(w.sorted_bands()[0]) == ["BSL", "SXB", "FKB"]  # Europe stays local
+    only = world(far_origins=["FRA"], bands=[FAR])
+    assert only.origins_for(FAR) == ["BSL", "SXB", "FKB", "FRA"]  # a single band is not "the nearest"
 
 
 # --- rules in the engine -----------------------------------------------------------------------------

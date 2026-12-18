@@ -198,8 +198,9 @@ class Watch(BaseModel):
         return next((b for b in self.sorted_bands() if b.to_km is None or km < b.to_km), None)
 
     def origins_for(self, band: Band) -> list[str]:
-        """The last band may start from more airports."""
-        extra = self.far_origins if band.name == self.sorted_bands()[-1].name else []
+        """Every band but the nearest may start from more airports: a long trip is worth the way to Frankfurt."""
+        bands = self.sorted_bands()
+        extra = self.far_origins if len(bands) == 1 or band.name != bands[0].name else []
         return list(dict.fromkeys([*self.origins, *extra]))
 
     def limit_for(self, *origins: str) -> Decimal:

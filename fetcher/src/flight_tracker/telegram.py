@@ -82,7 +82,7 @@ class Telegram:
         return response.json()["result"]
 
 
-TITLES = {"tunisia": "TUNISIA", "world": "WORLD", "short": "SHORT TRIP"}
+TITLES = {"tunisia": "TUNISIA", "unusual": "FAR AWAY", "europe": "EUROPE"}  # priority: the city's name
 MISTAKE = "MISTAKE FARE"  # a possible mistake fare, in any category
 UNKNOWN = "time on booking page"
 MAX_DATES = 2
@@ -103,12 +103,6 @@ def _plural(n: float, word: str) -> str:
 
 def _money(value: Decimal | float) -> str:
     return f"{value:,.0f}".replace(",", ".") + " €"
-
-
-def usually(value: Decimal) -> str:
-    """Rounded: it is an estimate."""
-    step = 5 if value < 300 else 10
-    return _money(round(float(value) / step) * step)
 
 
 def _flag(code: str) -> str:
@@ -171,17 +165,21 @@ def _block(title: str, journey: Journey, fares: dict[int, dict[str, Any]], singl
 
 def format_pick(pick: Pick, fares: dict[int, dict[str, Any]], airports: dict[str, AirportInfo]) -> str:
     """At most 14 lines: header, the two directions, the total."""
-    trip, deal = pick.trip, pick.trip.deal
+    trip, low = pick.trip, pick.trip.other_low
     start, place = airports.get(trip.out.origin), airports.get(trip.out.dest)
     flag = _flag(place.country_code) if place else ""
-    percent = round(100 * deal.pct) if deal is not None else 0
-    title = MISTAKE if deal is not None and deal.label == "mistake" else TITLES[pick.kind]
-    header = f"{flag} <b>{title}</b>".strip() + (f", {percent} % below usual" if percent >= 1 else "")
+    if pick.mistake and low:
+        header = f"{flag} <b>{MISTAKE}</b>, {round(100 * (1 - trip.total / low))} % below every other date"
+    else:
+        title = (place.city if place else trip.out.dest).upper() if pick.kind == "priority" else TITLES[pick.kind]
+        header = f"{flag} <b>{escape(title)}</b>"
+    header = header.strip()
     cities = f"{start.city if start else trip.out.origin} → {place.city if place else trip.out.dest}"
     days = bridge_text(trip.bridge, trip.vacation.days) if trip.bridge else _plural(trip.vacation.days, "vacation day")
     days += " at most" if trip.vacation.estimated else ""
 
-    end = [f"Total <b>{_money(trip.total)}</b>" + (f", usually ~{usually(deal.expected)}" if deal is not None else "")]
+    # Real prices only: the cheapest stored price of the same place more than a week away
+    end = [f"Total <b>{_money(trip.total)}</b>" + (f", other weeks from {_money(low)}" if low is not None else "")]
     dates: dict[tuple[date, date], Trip] = {(trip.out_date, trip.ret_date): trip}
     for t in pick.similar:
         dates.setdefault((t.out_date, t.ret_date), t)

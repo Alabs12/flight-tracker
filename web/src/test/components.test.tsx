@@ -399,7 +399,7 @@ describe("world watch editor", () => {
   });
   it("gives Tunisia its own alert limit", () => {
     render(<WatchEditor id={1} initial={newWatch("tunisia")} origins={origins} />);
-    expect((screen.getByLabelText(/Alert below/) as HTMLInputElement).value).toBe("80");
+    expect((screen.getByLabelText(/Alert below/) as HTMLInputElement).value).toBe("100");
   });
 });
 

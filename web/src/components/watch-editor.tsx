@@ -120,7 +120,7 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
         </fieldset>
         {world && extra.length > 0 && (
           <fieldset className="px-4 py-3">
-            <legend className="float-left mb-2 w-full text-[0.9375rem]">Long-haul also from</legend>
+            <legend className="float-left mb-2 w-full text-[0.9375rem]">Beyond Europe also from</legend>
             <div className="clear-left flex flex-wrap gap-2">
               {extra.map((o) => (
                 <Check key={o.iata} label={`${o.iata} ${o.city}`} checked={w.far_origins.includes(o.iata)} onChange={(on) => set({ far_origins: on ? [...w.far_origins, o.iata] : w.far_origins.filter((x) => x !== o.iata) })} />
@@ -146,7 +146,7 @@ export function WatchEditor({ id, initial, origins }: { id: number | null; initi
       </Group>
 
       <Group title="Price" note={world ? "Trips are judged by how far they are below the usual price." : "Own limits apply to trips touching that airport. Empty = the max price."}>
-        {tunisia && <Num label="Alert below, €" nullable none="no alert" value={w.alert_below_eur} onChange={(v) => set({ alert_below_eur: v })} hint="Price plus 10 € per vacation day (Settings)" />}
+        {tunisia && <Num label="Alert below, €" nullable none="no alert" value={w.alert_below_eur} onChange={(v) => set({ alert_below_eur: v })} hint="Return price; the vacation days limit is in Settings" />}
         {world ? (
           <Num label="Max price per trip, €" nullable value={w.max_price_eur >= 10_000 ? null : w.max_price_eur} onChange={(v) => set({ max_price_eur: v ?? 10_000 })} />
         ) : (
