@@ -77,6 +77,7 @@ Stored in `app_settings`. Only changed values are stored; the defaults live in `
 | `deal_prior` | see DECISIONS 60 | Expected return price by distance. Not used for Tunisia (DECISIONS 69) |
 | `deal_full_fares`, `deal_full_days` | 15, 7 | Stored data that replaces the prior |
 | `world_sweeps_per_run`, `world_details_per_run`, `world_sweep_hours` | 8, 6, 22 | World requests |
+| `tip_feeds`, `tip_hours`, `tip_days`, `tip_max` | travel-dealz fly4free, 3, 14, 20 | Deal sites read every 3 hours; far places they name are swept by name for 14 days, the 20 newest (DECISIONS 86) |
 | `source_fail_alert_runs` | 3 | Message when a source fails this often in a row |
 | `hubs` | STN BGY BCN BUD PMI | Self-transfer airports |
 | `min_connection_minutes` | 180 | Between separate tickets |

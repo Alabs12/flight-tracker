@@ -315,4 +315,15 @@ season and drop once a flight goes on sale. What Ala wants are real prices: Jedd
 85. **Frankfurt beyond Europe.** A World watch's extra origins (`far_origins`, "Beyond Europe also from") now count for every band but the
     nearest, and the World watch has FRA there: a long trip is worth the way to the bigger hub, Europe trips stay at BSL, SXB and FKB. World
     watches are searched by Kiwi only, so this adds FRA to Kiwi's sweeps and lookups; Ryanair and Wizz are not asked about FRA.
+86. **Deal sites as tips.** No airline adds anything without a browser: Pegasus, Saudia, flynas, flyadeal, SunExpress and Condor
+    answer a plain client with a block page (Cloudflare, Imperva, Akamai or 403, checked 2026-12-18 with one request each), and their
+    flights reach us through Kiwi and Google anyway (the Doha message was Pegasus). What people find is new information, though:
+    Travel-Dealz (economy flights, departures in Germany, Austria and Switzerland) and Fly4free (all of Europe; only items naming our
+    region, Germany, Switzerland or "several European cities") publish RSS feeds that answer the honest client name. Secret Flying is
+    behind a Cloudflare check and stays out; Urlaubspiraten and HolidayPirates are mostly packages. Every feed is read at most every 3
+    hours (one request; `fetch_state` key `tips:<site>`, shared by GitHub and the laptop), only in a normal fetch run. The places a title
+    names as destinations (cities of the airport table, German names, countries as their main airports; not where the flight starts,
+    "von Wien", nor airline names, "Singapore Airlines") are stored in `tips`. Those 2,500 km or more from Basel join the places World's
+    weekly sweeps ask for by name, the 20 newest of the last 14 days: Kiwi then looks from BSL, SXB, FKB and FRA, and only a real price
+    under the limits of 82 makes a message. A tip alone never sends anything, and a failing site is noted, never a failed run.
 

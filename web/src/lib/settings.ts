@@ -1,5 +1,6 @@
 export const SOURCES = ["kiwi", "google", "tunisair", "volotea", "ryanair", "wizz"];
 export const REGIONS = ["asia", "africa", "latin_america", "middle_east", "eastern_europe"];
+export const TIP_FEEDS = ["travel-dealz", "fly4free"];
 
 /** Everything in `app_settings` that the UI can edit. Defaults mirror fetcher/src/flight_tracker/config.py. */
 export type SettingDef = {
@@ -59,6 +60,10 @@ export const SETTING_GROUPS: { title: string; items: SettingDef[] }[] = [
       { key: "world_sweeps_per_run", label: "Sweeps per run", help: "About 160 a day cover every week of the year.", type: "number", fallback: 8, min: 0, max: 30 },
       { key: "world_details_per_run", label: "Flight lookups per run", help: "For the best finds of the sweeps.", type: "number", fallback: 6, min: 0, max: 20 },
       { key: "world_sweep_hours", label: "Refresh every week after hours", help: "", type: "number", fallback: 22, min: 6, max: 168 },
+      { key: "tip_feeds", label: "Tips from deal sites", help: "travel-dealz, fly4free. Far places they report cheap are searched by name; a message still needs a real price under the limits.", type: "list", fallback: ["travel-dealz", "fly4free"] },
+      { key: "tip_hours", label: "Read each site every hours", help: "", type: "number", fallback: 3, min: 1, max: 48 },
+      { key: "tip_days", label: "Search a tipped place for days", help: "", type: "number", fallback: 14, min: 1, max: 60 },
+      { key: "tip_max", label: "Tipped places at once", help: "The newest ones.", type: "number", fallback: 20, min: 0, max: 60 },
     ],
   },
   {
@@ -156,6 +161,11 @@ export function parseSetting(def: SettingDef, text: string): unknown {
   }
   if (def.type === "list") {
     const items = value.split(/[\s,]+/).filter(Boolean);
+    if (def.key === "tip_feeds") {
+      const names = items.map((i) => i.toLowerCase());
+      if (names.some((n) => !TIP_FEEDS.includes(n))) throw new Error(`${def.label}: only ${TIP_FEEDS.join(", ")}`);
+      return names;
+    }
     if (def.key === "unusual_regions") {
       const names = items.map((i) => i.toLowerCase());
       if (names.some((n) => !REGIONS.includes(n))) throw new Error(`${def.label}: only ${REGIONS.join(", ")}`);

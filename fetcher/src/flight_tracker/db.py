@@ -774,13 +774,41 @@ def load_leads(conn: Conn, now: datetime, limit: int, bridge_boost: float = 0) -
 METRO_SQL = "a.metro"
 
 
-def load_world_dests(conn: Conn) -> dict[str, list[str]]:
-    """Airports the World sweeps ask for by name, per distance class."""
-    rows = conn.execute("SELECT iata, world FROM airports WHERE world IS NOT NULL ORDER BY iata")
+def load_world_dests(conn: Conn, now: datetime | None = None, tips_days: int = 14, tips_max: int = 20, min_km: float = 2500) -> dict[str, list[str]]:
+    """Airports the World sweeps ask for by name, per distance class: the fixed list, plus far places of recent tips
+    (the `tips_max` latest of `tips_days`, at least `min_km` from Basel; 6,000 km and more are 'far')."""
+    rows = conn.execute(
+        f"""SELECT iata, world FROM airports WHERE world IS NOT NULL
+            UNION ALL
+            SELECT t.dest, CASE WHEN k.km >= 6000 THEN 'far' ELSE 'mid' END FROM (
+                SELECT dest, max(seen_at) AS seen FROM tips WHERE seen_at > %(since)s GROUP BY dest ORDER BY seen DESC, dest LIMIT %(n)s
+            ) t JOIN airports d ON d.iata = t.dest AND d.world IS NULL JOIN airports o ON o.iata = 'BSL', LATERAL (SELECT {_KM} AS km) k
+            WHERE k.km >= %(km)s
+            ORDER BY iata""",
+        {"since": (now or datetime.now(UTC)) - timedelta(days=tips_days), "n": tips_max, "km": min_km},
+    )
     out: dict[str, list[str]] = {}
     for r in rows:
         out.setdefault(r["world"], []).append(r["iata"])
     return out
+
+
+def save_tips(conn: Conn, found: Iterable[tuple[str, Any]], now: datetime) -> list[str]:
+    """Stores (airport, tips.Item); a tip keeps the time it was first seen. Returns the places that are new since
+    yesterday. Tips older than 60 days are removed."""
+    rows = [(iata, item.link, item.source, item.title[:300], now) for iata, item in found]
+    new: list[str] = []
+    if rows:
+        known = {r["dest"] for r in conn.execute("SELECT DISTINCT dest FROM tips WHERE seen_at > %s", (now - timedelta(days=1),))}
+        with conn.cursor() as cur:
+            cur.executemany(
+                """INSERT INTO tips (dest, link, source, title, seen_at) SELECT %s, %s, %s, %s, %s
+                   WHERE EXISTS (SELECT 1 FROM airports WHERE iata = %s) ON CONFLICT (dest, link) DO NOTHING""",
+                [(*r, r[0]) for r in rows],
+            )
+        new = sorted({iata for iata, *_ in rows} - known)
+    conn.execute("DELETE FROM tips WHERE seen_at < %s", (now - timedelta(days=60),))
+    return new
 
 
 _KM = """12742 * asin(sqrt(sin(radians(d.lat - o.lat) / 2) ^ 2

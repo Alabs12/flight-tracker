@@ -132,6 +132,11 @@ class AppConfig(BaseModel):
     world_sweeps_per_run: int = 8
     world_details_per_run: int = 6
     world_sweep_hours: float = 22
+    # --- tips from deal sites (DECISIONS 86) ---
+    tip_feeds: list[str] = ["travel-dealz", "fly4free"]  # empty: none read
+    tip_hours: float = 3  # each feed at most this often
+    tip_days: int = 14  # a tipped place is swept by name this long
+    tip_max: int = 20  # at most this many tipped places at once
     source_fail_alert_runs: int = 3
 
     # --- misc ---

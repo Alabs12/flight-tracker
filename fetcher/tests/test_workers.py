@@ -109,7 +109,7 @@ def test_run_leaves_no_lease_behind_even_when_the_cap_ends_it(conn):
     conn.execute("INSERT INTO app_settings (key, value) VALUES ('max_requests', '{\"kiwi\": 3}')")
     runner(conn, transport=worker_fixtures(), only=["kiwi"]).run()
     assert one(conn, "SELECT count(*) FROM fetch_state WHERE lease_owner IS NOT NULL") == 0
-    assert one(conn, "SELECT count(*) FROM fetch_state WHERE last_ok_at IS NOT NULL") == 3
+    assert one(conn, "SELECT count(*) FROM fetch_state WHERE last_ok_at IS NOT NULL AND task_key LIKE 'kiwi:%%'") == 3
 
 
 # --- locks -------------------------------------------------------------------------------------------

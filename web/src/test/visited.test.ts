@@ -90,6 +90,9 @@ describe("settings of what matters", () => {
     expect(() => parseSetting(def("unusual_regions"), "asia, western_europe")).toThrow();
     expect(parseSetting(def("priority_dests"), "jed, MED")).toEqual(["JED", "MED"]);
     expect(() => parseSetting(def("priority_dests"), "Jeddah")).toThrow();
+    expect(parseSetting(def("tip_feeds"), "Travel-Dealz")).toEqual(["travel-dealz"]);
+    expect(parseSetting(def("tip_feeds"), "")).toEqual([]);
+    expect(() => parseSetting(def("tip_feeds"), "secretflying")).toThrow();
   });
   it("has the message limits with the fetcher's defaults", () => {
     const keys = ["tunisia_vacation_below", "priority_alert_eur", "priority_vacation_max", "unusual_eur_per_100km", "europe_alert_eur", "europe_vacation_max", "mistake_factor", "bridge_max_days", "bridge_search"];

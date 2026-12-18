@@ -21,7 +21,7 @@ from .deals import Engine
 from .egress import Meter, human
 from .fx import Fx, fetch_ecb
 from .geo import distance_km
-from .http import BudgetExceeded, NotServed, SourceError
+from .http import BudgetExceeded, NotServed, PoliteClient, SourceError
 from .models import AirportInfo, Watch
 from .planner import P_TUNISIA, P_TUNISIA_CANDIDATE, P_TUNISIA_CHEAP, PlanInput, Task, build_tasks, due_tasks, out_hours
 from .planner import Needs as PlanNeeds
@@ -34,6 +34,7 @@ from .sources.tunisair import TunisairSource
 from .sources.volotea import VoloteaSource
 from .sources.wizz import WizzSource
 from .telegram import Telegram, TelegramError, format_pick, pick_buttons
+from .tips import FEEDS, NAMES, Gazetteer, Item, parse_feed, tips
 from .trips import EngineContext, Trip, build_trips, rate_trips
 from .world import BUNDLE_SLACK, MAX_TRIPS, build_world
 
@@ -165,6 +166,8 @@ class Runner:
                 self._heartbeat("skipped")
                 return self.result
             if kind == "fetch":
+                if self.level == "all":
+                    self._read_tips()
                 sources = build_sources(self.config, self.airports, self._fx(), transport=self.transport, sleep=self.sleep)
                 try:
                     self._fetch_all(sources)
@@ -291,11 +294,55 @@ class Runner:
             self._plan = PlanInput(
                 today=self.today, now=self.now, config=self.config, watches=db.load_watches(self.conn), routes=db.load_routes(self.conn),
                 origin_times=db.load_origin_times(self.conn), core_origins=core, cheapest=direct, connecting=connecting,
-                leads=db.load_leads(self.conn, self.now, LEADS, self.config.bridge_boost), world_dests=db.load_world_dests(self.conn),
+                leads=db.load_leads(self.conn, self.now, LEADS, self.config.bridge_boost),
+                world_dests=db.load_world_dests(self.conn, self.now, self.config.tip_days, self.config.tip_max, self.config.unusual_min_km),
             )  # fmt: skip
             # Only the state of tasks that exist now: old keys stay in the table, but never travel.
             self._plan.state = db.load_fetch_state(self.conn, [t.key for t in build_tasks(self._plan)])
         return self._plan
+
+    def _read_tips(self) -> None:
+        """Deal sites, each at most every `tip_hours`: the far places they name are swept by name for a while (tips.py).
+        A failing site is noted and tried again next run; it never stops the run."""
+        feeds = [f for f in self.config.tip_feeds if f in FEEDS]
+        state = db.load_fetch_state(self.conn, [f"tips:{f}" for f in feeds])
+        due = [
+            f
+            for f in feeds
+            if (ok := state.get(f"tips:{f}", {}).get("last_ok_at")) is None or self.now - ok >= timedelta(hours=self.config.tip_hours)
+        ]
+        if not due:
+            return
+        main = {i for names in db.load_world_dests(self.conn, self.now, 0, 0).values() for i in names}
+        gazetteer = Gazetteer.build(self.airports, main)
+        http = PoliteClient(pacing=(1.0, 3.0), max_requests=len(due), retries=1, transport=self.transport, sleep=self.sleep)
+        found: list[tuple[str, Item]] = []
+        try:
+            for feed in due:
+                try:
+                    response = http.request("GET", FEEDS[feed])
+                    if response.status_code != 200:
+                        raise SourceError(f"HTTP {response.status_code}")
+                    items = parse_feed(feed, response.text)
+                except Exception as exc:  # a deal site is a bonus, never a reason to fail
+                    db.save_fetch_state(self.conn, f"tips:{feed}", self.now, False)
+                    self.result.notes.append(f"tips from {NAMES[feed]} failed: {type(exc).__name__}")
+                    log.warning("%s: %s", self.result.notes[-1], exc)
+                    continue
+                mine = tips(items, gazetteer)
+                found += mine
+                db.save_fetch_state(self.conn, f"tips:{feed}", self.now, True, len(mine))
+        finally:
+            http.close()
+        new = db.save_tips(self.conn, found, self.now)
+        far = [i for i in new if self._far(i)]
+        if far:
+            self.result.notes.append("tips: " + ", ".join(self.airports[i].city or i for i in far[:6]) + (" ..." if len(far) > 6 else ""))
+            log.info(self.result.notes[-1])
+
+    def _far(self, iata: str) -> bool:
+        home, there = self.airports.get("BSL"), self.airports.get(iata)
+        return home is not None and there is not None and distance_km(home, there) >= self.config.unusual_min_km
 
     def _due(self, source: str, discover: bool) -> list[Task]:
         """Near the transfer limit only Tunisia's tasks, and no discovery."""

@@ -28,6 +28,22 @@ fill in the last column. Datacenter addresses are often treated more strictly th
 
 easyJet, Vueling and Nouvelair are covered by Kiwi and Google, Eurowings, Transavia and Norwegian too as far as they fly from our airports.
 
+**Checked again 2026-12-18** (one request each, honest client name), for Jeddah, Medina and far trips:
+
+| Site | Answer | Used |
+|---|---|---|
+| Pegasus `www.flypgs.com`, `web.flypgs.com/pegasus/cheapest-fare` | 403 | no; Pegasus comes through Kiwi |
+| AJet, flydubai, Turkish Airlines | no answer within 20 s | no |
+| Saudia | "Pardon Our Interruption" (Imperva) | no |
+| flynas, flyadeal, SunExpress | 403 (Cloudflare) | no |
+| Condor | 403 "Access Denied" (Akamai) | no |
+| Air Arabia | 200 | no: no route from our airports |
+| Secret Flying feed | 403 "Just a moment" (Cloudflare) | no |
+| Travel-Dealz `travel-dealz.de/kategorie/economy-class/feed/` | 200 RSS | **tips** (DECISIONS 86) |
+| Fly4free `www.fly4free.com/feed/` | 200 RSS | **tips**, items naming our region only |
+| Urlaubspiraten, HolidayPirates feeds | 200 RSS | no: mostly packages and hotels |
+| AZair | 200 | no: a search site; Kiwi covers low-cost combinations |
+
 ## Kiwi.com
 
 - `POST api.skypicker.com/umbrella/v2/graphql?featureName=SearchOneWayItinerariesQuery`, the query of its own website. No login, key or cookie.
